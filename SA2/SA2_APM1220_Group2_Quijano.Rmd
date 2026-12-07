@@ -1,0 +1,2173 @@
+---
+title: "SA2_APM1220_Group2_Quijano"
+author: "Julian Philip S. Quijano"
+date: "2026-12-04"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r Libraries}
+library(MASS)
+library(caret)
+library(rpart)
+library(cluster)
+library(mclust)
+library(ca)
+library(tidyverse)
+```
+
+```{r Load Datasets}
+port_df <- read.csv("student-por.csv", sep = ";")
+```
+
+```{r functions}
+mardia_test <- function(data) {
+
+  X <- as.matrix(data)
+  n <- nrow(X)
+  p <- ncol(X)
+
+  # Center the variables
+  X_centered <- scale(X, center = TRUE, scale = FALSE)
+
+  # Sample covariance matrix
+  S <- cov(X)
+
+  # Inverse covariance matrix
+  S_inv <- solve(S)
+
+  # Mahalanobis-related matrix
+  A <- X_centered %*% S_inv %*% t(X_centered)
+
+  # Mardia's multivariate skewness
+  b1p <- sum(A^3) / n^2
+
+  # Skewness test statistic
+  skew_stat <- n * b1p / 6
+
+  # Degrees of freedom
+  df_skew <- p * (p + 1) * (p + 2) / 6
+
+  # Skewness p-value
+  p_skew <- pchisq(
+    skew_stat,
+    df = df_skew,
+    lower.tail = FALSE
+  )
+
+  # Mardia's multivariate kurtosis
+  d2 <- diag(A)
+
+  b2p <- mean(d2^2)
+
+  # Kurtosis test statistic
+  z_kurt <- (b2p - p * (p + 2)) /
+    sqrt(8 * p * (p + 2) / n)
+
+  # Kurtosis p-value
+  p_kurt <- 2 * pnorm(
+    abs(z_kurt),
+    lower.tail = FALSE
+  )
+
+  # Return results
+  data.frame(
+    Statistic = c("Skewness", "Kurtosis"),
+    Value = c(b1p, b2p),
+    Test_Statistic = c(skew_stat, z_kurt),
+    P_Value = c(p_skew, p_kurt)
+  )
+}
+
+box_m_test <- function(data, group) {
+
+  groups <- unique(group)
+  g <- length(groups)
+  p <- ncol(data)
+  N <- nrow(data)
+
+  n <- sapply(groups, function(gr) sum(group == gr))
+
+  cov_list <- lapply(groups, function(gr) {
+    cov(data[group == gr, , drop = FALSE])
+  })
+
+  pooled_cov <- matrix(0, p, p)
+
+  for (i in seq_along(groups)) {
+    pooled_cov <- pooled_cov +
+      (n[i] - 1) * cov_list[[i]]
+  }
+
+  pooled_cov <- pooled_cov / (N - g)
+
+  logdet <- function(S) {
+    as.numeric(determinant(S, logarithm = TRUE)$modulus)
+  }
+
+  M <- (N - g) * logdet(pooled_cov) -
+    sum((n - 1) * sapply(cov_list, logdet))
+
+  C <- (sum(1 / (n - 1)) - 1 / (N - g)) *
+    (2 * p^2 + 3 * p - 1) /
+    (6 * (p + 1) * (g - 1))
+
+  chi_square <- (1 - C) * M
+
+  df <- (g - 1) * p * (p + 1) / 2
+
+  p_value <- pchisq(
+    chi_square,
+    df = df,
+    lower.tail = FALSE
+  )
+
+  data.frame(
+    Box_M = M,
+    Chi_Square = chi_square,
+    df = df,
+    P_Value = p_value
+  )
+}
+```
+
+```{r Inspect Datasets}
+summary(port_df)
+```
+
+## I. Research Problem, Dataset Exploration, and Preparation
+
+#### 1. Introduce the research problem and explain the real-world context of your chosen dataset.
+
+Academic performance is influenced by various factors beyond students' individual academic abilities. Demographic characteristics, family background, socioeconomic circumstances, social activities, and school-related conditions may all contribute to differences in student achievement. Understanding how these factors relate to academic performance is important for identifying students who may require additional academic support and for providing insights that can help educational institutions improve student outcomes.
+
+This study utilizes the Student Performance Dataset from the UCI Machine Learning Repository, originally developed by Paulo Cortez and Alice Maria Gonçalves Silva (2008). The dataset contains information on secondary school students from two Portuguese schools, covering demographic characteristics, family circumstances, social activities, school-related information, and academic grades. It includes information collected through school records and student questionnaires, providing a combination of quantitative and categorical variables suitable for multivariate statistical analysis.
+
+The primary objective of this study is to examine the relationships between students' demographic, family, social, and school-related characteristics and their academic performance. Specifically, the study seeks to determine whether these characteristics can help distinguish students according to their academic outcomes and whether groups of students with similar characteristics can be identified through multivariate statistical methods.
+
+To achieve these objectives, the study employs several statistical techniques, including Linear Discriminant Analysis (LDA), Quadratic Discriminant Analysis (QDA), logistic regression, Classification and Regression Trees (CART), hierarchical clustering, K-means clustering, model-based clustering, Multidimensional Scaling (MDS), and Correspondence Analysis. These methods provide complementary approaches for examining classification patterns, identifying underlying student groups, visualizing similarities among observations, and investigating associations between categorical characteristics.
+
+Through these analyses, the study aims to provide a broader understanding of the factors associated with student academic performance and demonstrate how multivariate statistical techniques can be applied to educational data. The findings may offer insights into student characteristics associated with academic success or difficulty, potentially supporting the development of more informed educational interventions and student support strategies.
+
+#### 2. Identify the observations, quantitative variables, categorical variables, and possible classification outcome.
+
+The dataset used in this study is the Student Performance Dataset obtained from the UCI Machine Learning Repository. Specifically, the Portuguese language dataset (`student-por.csv`) was selected for analysis. It consists of 649 observations representing students enrolled in Portuguese language courses at two Portuguese secondary schools: Gabriel Pereira (GP) and Mousinho da Silveira (MS). Each observation corresponds to one student's recorded demographic, family, social, and school-related characteristics, together with their academic grades.
+
+The dataset contains 33 variables, comprising 30 student-related attributes and three academic performance variables. These variables provide information about different aspects of students' backgrounds and educational experiences, allowing the investigation of potential relationships between student characteristics and academic achievement.
+
+The variables can be classified into three general groups:
+
+**1. Categorical Variables**
+
+These variables describe qualitative characteristics of the students and their circumstances. They include school, sex, residential address, family size, parental cohabitation status, parents' occupations, reason for choosing the school, guardian, educational support, participation in extracurricular activities, nursery school attendance, intention to pursue higher education, internet access, and romantic relationship status. Most of these variables are nominal or binary in nature.
+
+**2. Quantitative and Ordinal Variables**
+
+These variables represent numerical measurements or ordered categories. They include age, parental education levels, travel time to school, weekly study time, previous class failures, family relationship quality, free time, frequency of going out, alcohol consumption, health status, and school absences. Although several are represented numerically, some are ordinal variables whose values correspond to ranked categories rather than continuous measurements.
+
+**3. Academic Performance Variables**
+
+The dataset contains three academic performance variables: G1, G2, and G3. These represent students' grades during the first, second, and third grading periods, respectively. Each grade is measured on a scale of 0 to 20, with G3 representing the final grade and serving as the primary academic performance outcome in this study.
+
+The dataset's combination of categorical, quantitative, and ordinal variables makes it appropriate for the application of multivariate statistical techniques. The categorical variables provide potential grouping and classification variables, while the quantitative and ordinal variables allow the examination of relationships, similarities, and underlying patterns among students.
+
+For this study, G3 will be used as the basis for defining academic performance categories for the supervised classification analyses. The remaining student-related characteristics will primarily be examined as potential explanatory variables. The distinction between nominal, ordinal, and quantitative variables will also be considered when selecting appropriate statistical methods and preparing the data for subsequent analyses.
+
+```{r}
+# Number of observations and variables
+dim(port_df)
+cat("\n")
+# Variable names
+names(port_df)
+cat("\n")
+# Data types
+str(port_df)
+cat("\n")
+# Identify categorical and numerical columns
+sapply(port_df, class)
+```
+
+#### 3. Provide appropriate descriptive statistics and visualizations.
+
+```{r}
+cat("Descriptive Statistics\n")
+
+# Select quantitative measurement variables
+quant_vars <- port_df %>%
+  select(age, absences, G1, G2, G3)
+
+# Generate descriptive statistics
+quant_summary <- quant_vars %>%
+  summarise(
+    across(
+      everything(),
+      list(
+        Mean = ~ mean(.x),
+        Median = ~ median(.x),
+        SD = ~ sd(.x),
+        Min = ~ min(.x),
+        Q1 = ~ quantile(.x, 0.25),
+        Q3 = ~ quantile(.x, 0.75),
+        Max = ~ max(.x)
+      )
+    )
+  ) %>%
+  pivot_longer(
+    everything(),
+    names_to = c("Variable", ".value"),
+    names_pattern = "(.*)_(.*)"
+  )
+
+print(quant_summary)
+
+#-- Ordinal Frequencies --#
+cat("\nOrdinal Frequencies\n")
+
+# Ordinal variables
+ordinal_vars <- c(
+  "Medu", "Fedu",
+  "traveltime", "studytime",
+  "failures", "famrel",
+  "freetime", "goout",
+  "Dalc", "Walc", "health"
+)
+
+# Frequency distributions
+ordinal_frequencies <- port_df %>%
+  select(all_of(ordinal_vars)) %>%
+  pivot_longer(
+    everything(),
+    names_to = "Variable",
+    values_to = "Category"
+  ) %>%
+  count(Variable, Category) %>%
+  group_by(Variable) %>%
+  mutate(
+    Percentage = round(n / sum(n) * 100, 2)
+  ) %>%
+  ungroup()
+
+print(ordinal_frequencies)
+
+#-- Categorical Frequencies --#
+cat("\nCategorical Frequencies\n")
+
+# Select categorical variables
+categorical_vars <- c(
+  "school", "sex", "address",
+  "famsize", "Pstatus", "Mjob",
+  "Fjob", "reason", "guardian",
+  "schoolsup", "famsup", "paid",
+  "activities", "nursery", "higher",
+  "internet", "romantic"
+)
+
+# Frequency and percentage table
+categorical_frequencies <- port_df %>%
+  select(all_of(categorical_vars)) %>%
+  pivot_longer(
+    everything(),
+    names_to = "Variable",
+    values_to = "Category"
+  ) %>%
+  count(Variable, Category) %>%
+  group_by(Variable) %>%
+  mutate(
+    Percentage = round(n / sum(n) * 100, 2)
+  ) %>%
+  ungroup()
+
+print(categorical_frequencies)
+```
+
+```{r}
+# Reshape selected variables
+hist_data <- port_df %>%
+  select(age, absences, G1, G2, G3) %>%
+  pivot_longer(
+    everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  )
+
+# Generate histograms
+ggplot(hist_data, aes(x = Value)) +
+  geom_histogram(
+    bins = 20,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  facet_wrap(
+    ~ Variable,
+    scales = "free"
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Distribution of Quantitative Variables",
+    x = "Observed Values",
+    y = "Frequency"
+  )
+
+# Boxplot
+grade_data <- port_df %>%
+  select(G1, G2, G3) %>%
+  pivot_longer(
+    everything(),
+    names_to = "Grading_Period",
+    values_to = "Grade"
+  )
+
+ggplot(
+  grade_data,
+  aes(x = Grading_Period, y = Grade)
+) +
+  geom_boxplot(fill = "skyblue") +
+  theme_minimal() +
+  labs(
+    title = "Distribution of Academic Grades",
+    x = "Grading Period",
+    y = "Grade"
+  )
+
+# Bar Chart
+
+# Select important categorical variables
+bar_data <- port_df %>%
+  select(
+    school, sex, address,
+    higher, internet, schoolsup
+  ) %>%
+  pivot_longer(
+    everything(),
+    names_to = "Variable",
+    values_to = "Category"
+  )
+
+# Generate bar charts
+ggplot(
+  bar_data,
+  aes(x = Category)
+) +
+  geom_bar(fill = "steelblue") +
+  facet_wrap(
+    ~ Variable,
+    scales = "free"
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Distribution of Selected Categorical Variables",
+    x = "Category",
+    y = "Frequency"
+  )
+
+# Correlation Matrix
+
+# Select numerical and ordinal-coded variables
+correlation_data <- port_df %>%
+  select(
+    age, Medu, Fedu,
+    traveltime, studytime, failures,
+    famrel, freetime, goout,
+    Dalc, Walc, health, absences,
+    G1, G2, G3
+  )
+
+# Calculate Spearman correlation
+cor_matrix <- cor(
+  correlation_data,
+  method = "spearman"
+)
+
+# Visualize correlation matrix
+corrplot::corrplot(
+  cor_matrix,
+  method = "color",
+  type = "upper",
+  order = "hclust",
+  addCoef.col = "black",
+  tl.col = "black",
+  tl.srt = 45,
+  number.cex = 0.55
+)
+
+```
+
+Descriptive statistics were computed to summarize the distribution of the dataset's quantitative variables, while frequency distributions were used to examine the ordinal and categorical variables. The analysis provides an initial overview of the students' demographic characteristics, academic performance, and other relevant background factors.
+
+The dataset consists of 649 student observations. Among the quantitative variables, the students' ages range from 15 to 22 years, with a mean age of 16.7 years and a median of 17 years (SD = 1.22). This indicates that the dataset primarily represents students within the typical secondary-school age range.
+
+The number of absences ranges from 0 to 32, with a mean of 3.66 and a median of 2 (SD = 4.64). The difference between the mean and median, together with the relatively large maximum value, suggests that the distribution may be positively skewed, with some students having considerably more absences than the majority.
+
+The academic performance variables show relatively similar central values across the three grading periods. The mean grades are 11.4 for G1, 11.6 for G2, and 11.9 for G3, while their respective medians are 11, 11, and 12. The standard deviations are 2.75, 2.91, and 3.23, respectively. All three variables have a minimum value of 0 and a maximum of 19. These results indicate a slight increase in average grades across the grading periods, accompanied by a modest increase in variability. The first and third quartiles for G3 are 10 and 14, respectively, indicating that the middle 50% of final grades fall within this interval.
+
+Frequency distributions were also examined for the ordinal variables, which describe characteristics such as parental education, study time, travel time to school, family relationships, leisure activities, alcohol consumption, and self-reported health. For example, the Dalc variable, which measures weekday alcohol consumption on a scale from 1 to 5, is concentrated at the lower end of the scale. A total of 451 students (69.5%) reported a value of 1, while 121 (18.6%) reported a value of 2. The remaining categories account for smaller proportions of the observations. This suggests that weekday alcohol consumption is generally low among the students represented in the dataset.
+
+For parental education, the frequency distribution of Fedu shows that the most common category is level 2, representing 209 students (32.2%), followed by level 1 with 174 students (26.8%). Only seven students (1.08%) fall under category 0. These distributions illustrate the variation in students' family backgrounds and demonstrate the usefulness of retaining ordinal variables in subsequent analyses.
+
+The categorical variables were summarized through their respective frequency distributions. For instance, the most common paternal occupation category is *other*, accounting for 367 students (56.6%), followed by *services* with 181 students (27.9%). For maternal occupation, the *other* category is also the most frequent, with 258 students (39.8%). These results provide an initial description of the occupational backgrounds represented in the dataset.
+
+Overall, the descriptive analysis reveals variation in students' demographic, academic, family, and social characteristics. The quantitative summaries establish the central tendencies and variability of the numerical measures, while the frequency distributions provide an overview of the ordinal and nominal characteristics. These findings serve as an initial basis for examining relationships among variables and preparing the dataset for the subsequent multivariate analyses.
+
+#### 4. Examine missing observations, unusual values, distributions, and relationships among quantitative variables.
+
+```{r}
+# Count missing values in each variable
+missing_summary <- data.frame(
+  Variable = names(port_df),
+  Missing = colSums(is.na(port_df)),
+  Percentage = round(colMeans(is.na(port_df)) * 100, 2)
+)
+
+missing_summary
+
+# Check for blank character entries
+blank_summary <- sapply(port_df, function(x) {
+  if (is.character(x)) sum(trimws(x) == "", na.rm = TRUE) else 0
+})
+
+blank_summary
+
+# Range and distribution checks
+port_df %>%
+  summarise(
+    across(
+      c(age, absences, G1, G2, G3),
+      list(
+        Min = ~min(.x, na.rm = TRUE),
+        Max = ~max(.x, na.rm = TRUE),
+        Mean = ~mean(.x, na.rm = TRUE),
+        SD = ~sd(.x, na.rm = TRUE)
+      )
+    )
+  )
+
+# Identify potential outliers using the IQR method
+quantitative_vars <- c("age", "absences", "G1", "G2", "G3")
+
+outlier_summary <- lapply(quantitative_vars, function(v) {
+  x <- port_df[[v]]
+
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR_value <- IQR(x, na.rm = TRUE)
+
+  lower <- Q1 - 1.5 * IQR_value
+  upper <- Q3 + 1.5 * IQR_value
+
+  data.frame(
+    Variable = v,
+    Lower_Bound = lower,
+    Upper_Bound = upper,
+    Potential_Outliers = sum(x < lower | x > upper, na.rm = TRUE)
+  )
+})
+
+do.call(rbind, outlier_summary)
+
+# Select numerical and ordinal-coded variables
+correlation_vars <- port_df %>%
+  select(
+    age, absences,
+    Medu, Fedu,
+    traveltime, studytime, failures,
+    famrel, freetime, goout,
+    Dalc, Walc, health,
+    G1, G2, G3
+  )
+
+# Calculate Spearman correlation matrix
+correlation_matrix <- cor(
+  correlation_vars,
+  method = "spearman",
+  use = "pairwise.complete.obs"
+)
+
+round(correlation_matrix, 2)
+
+```
+
+The dataset was assessed for missing values, unusual observations, and relationships among numerical and ordinal variables to determine whether additional data cleaning or preprocessing was necessary before conducting the multivariate analyses.
+
+**Missing Values**
+
+An examination of all 33 variables revealed no missing values. Each variable had zero observations recorded as missing, indicating that all 649 student records were complete. Consequently, no imputation or deletion of observations due to missing data was necessary.
+
+**Unusual Values and Potential Outliers**
+
+Potential outliers were examined using the interquartile range (IQR) method, which identifies observations falling below the lower bound or above the upper bound defined by 1.5 times the IQR from the first and third quartiles.
+
+The analysis identified one potential outlier in age, 21 in absences, 16 in G1, 25 in G2, and 16 in G3. For age, the identified observation exceeded the upper bound of 21 years, corresponding to the observed maximum age of 22. For absences, the upper bound was 15, indicating that the flagged observations were students with relatively high numbers of absences. The grade variables also contained observations outside their respective IQR bounds, reflecting students with unusually low or high academic scores relative to the rest of the sample.
+
+However, these observations were not automatically classified as erroneous. The observed ages and grade values fall within the dataset's recorded ranges, while high absence counts may represent genuine differences in student attendance. Therefore, the potential outliers were retained to preserve valid observations and avoid removing meaningful variation from the dataset.
+
+**Relationships Among Variables**
+
+Spearman's rank correlation was used to examine the relationships among quantitative and ordinal-coded variables. This approach was selected because several variables represent ordered categories rather than measurements on a continuous scale.
+
+The strongest observed associations were among the three academic performance variables. G2 and G3 exhibited a very strong positive correlation of 0.94, while G1 and G2 had a correlation of 0.89 and G1 and G3 had a correlation of 0.88. These results indicate that students' grades across the three grading periods are strongly associated, with higher grades in earlier periods generally corresponding to higher grades in later periods.
+
+Other notable relationships include the positive correlation between maternal and paternal education levels (Medu and Fedu), at 0.65, and between weekday and weekend alcohol consumption (Dalc and Walc), at 0.61. These associations suggest that certain family-background and behavioral characteristics tend to occur together within the dataset.
+
+Several variables also demonstrated associations with academic performance. Previous failures had moderate negative correlations with G1 (-0.43), G2 (-0.44), and G3 (-0.45), suggesting that students with more recorded past failures tended to have lower grades. Study time showed positive correlations with all three grading periods, ranging from 0.26 to 0.27. Maternal and paternal education levels also exhibited positive correlations with academic grades, ranging from 0.23 to 0.29 for Medu and 0.23 to 0.25 for Fedu. Meanwhile, absences showed relatively weak negative correlations with G1 (-0.17), G2 (-0.16), and G3 (-0.16).
+
+Overall, the correlation analysis revealed that academic grades are strongly associated across grading periods, while several student characteristics demonstrate weaker relationships with academic performance. These findings provide an initial understanding of the relationships within the dataset, although correlation alone does not establish causation.
+
+**Summary of Data Quality Assessment**
+
+The assessment established that the dataset contains no missing observations and that the identified potential outliers do not necessarily represent invalid records. The correlation analysis also revealed strong associations among certain variables, particularly the academic grades. These findings are relevant to the succeeding multivariate analyses, as highly correlated variables may introduce redundancy and affect certain statistical procedures.
+
+No observations were removed during this assessment. The dataset was therefore retained in its original form for the subsequent preprocessing and modelling procedures.
+
+#### 5. Explain the data-cleaning and preprocessing procedures performed. Standardize quantitative variables when appropriate, particularly for distance-based methods.
+
+```{r}
+# Convert nominal categorical variables into factors
+categorical_vars <- c(
+  "school", "sex", "address", "famsize", "Pstatus",
+  "Mjob", "Fjob", "reason", "guardian", "schoolsup",
+  "famsup", "paid", "activities", "nursery", "higher",
+  "internet", "romantic"
+)
+
+port_df <- port_df %>%
+  mutate(across(all_of(categorical_vars), as.factor))
+
+# Create binary academic performance outcome
+port_df <- port_df %>%
+  mutate(
+    performance = factor(
+      ifelse(G3 >= 10, "Pass", "Fail"),
+      levels = c("Fail", "Pass")
+    )
+  )
+
+# Check the resulting structure
+str(port_df)
+
+# Check classification outcome distribution
+table(port_df$performance)
+prop.table(table(port_df$performance)) * 100
+
+numeric_vars <- c(
+  "age", "absences", "Medu", "Fedu",
+  "traveltime", "studytime", "failures",
+  "famrel", "freetime", "goout",
+  "Dalc", "Walc", "health"
+)
+
+port_scaled <- port_df %>%
+  mutate(
+    across(
+      all_of(numeric_vars),
+      ~ as.numeric(scale(.x))
+    )
+  )
+```
+
+**Creation of the Classification Outcome**
+
+A binary academic performance variable, designated as `performance`, was created using the final grade (G3), with a passing threshold of 10. Students who obtained a final grade of at least 10 were classified as Pass, while those with grades below 10 were classified as Fail. The resulting distribution consisted of 549 passing students (84.59%) and 100 failing students (15.41%). This indicates a notable class imbalance, with passing students representing the majority of observations. This imbalance will be considered when evaluating the performance of the classification models, particularly in the interpretation of sensitivity, specificity, and balanced accuracy.
+
+
+## II. Discrimination and Classification: LDA and QDA
+
+```{r Preparing for LDA QDA, checking assumptions}
+set.seed(123)
+
+# Stratified 70-30 split
+train_index <- createDataPartition(
+  port_df$performance,
+  p = 0.70,
+  list = FALSE
+)
+
+train_df <- port_df[train_index, ]
+test_df  <- port_df[-train_index, ]
+
+# Check class distributions
+table(train_df$performance)
+prop.table(table(train_df$performance)) * 100
+
+table(test_df$performance)
+prop.table(table(test_df$performance)) * 100
+
+# Create numerical predictor matrices
+x_train <- model.matrix(
+  performance ~ . - G1 - G2 - G3,
+  data = train_df
+)[, -1]
+
+x_test <- model.matrix(
+  performance ~ . - G1 - G2 - G3,
+  data = test_df
+)[, -1]
+
+# Convert response variables into factors
+y_train <- train_df$performance
+y_test <- test_df$performance
+
+# Check dimensions
+dim(x_train)
+dim(x_test)
+
+# Check predictor names
+colnames(x_train)
+
+# Select numerical and ordinal-coded predictors
+normality_vars <- c(
+  "age", "absences",
+  "Medu", "Fedu",
+  "traveltime", "studytime", "failures",
+  "famrel", "freetime", "goout",
+  "Dalc", "Walc", "health"
+)
+
+# Separate observations by class
+fail_data <- train_df %>%
+  filter(performance == "Fail") %>%
+  select(all_of(normality_vars))
+
+pass_data <- train_df %>%
+  filter(performance == "Pass") %>%
+  select(all_of(normality_vars))
+
+# Check univariate distributions
+summary(fail_data)
+summary(pass_data)
+
+# Test Fail group
+mardia_fail <- mardia_test(fail_data)
+mardia_fail
+
+# Test Pass group
+mardia_pass <- mardia_test(pass_data)
+mardia_pass
+```
+
+```{r Equality of Covariance Matrix}
+# Apply Box's M test to the training data
+box_m_result <- box_m_test(
+  train_df[, normality_vars],
+  train_df$performance
+)
+
+box_m_result
+
+fail_rank <- qr(cov(x_train[y_train == "Fail", ]))$rank
+pass_rank <- qr(cov(x_train[y_train == "Pass", ]))$rank
+
+c(
+  Fail_rank = fail_rank,
+  Pass_rank = pass_rank,
+  Number_of_predictors = ncol(x_train)
+)
+
+fail_cov <- cov(x_train[y_train == "Fail", ])
+
+fail_eigen <- eigen(fail_cov, symmetric = TRUE)$values
+
+fail_eigen
+
+fail_x <- x_train[y_train == "Fail", ]
+
+fail_qr <- qr(fail_x)
+
+fail_qr$rank
+colnames(fail_x)[fail_qr$pivot[(fail_qr$rank + 1):ncol(fail_x)]]
+```
+
+```{r}
+x_train_adj <- x_train[, colnames(x_train) != "Mjobteacher"]
+x_test_adj  <- x_test[, colnames(x_test) != "Mjobteacher"]
+
+# Check covariance matrix ranks again
+fail_rank_adj <- qr(cov(x_train_adj[y_train == "Fail", ]))$rank
+pass_rank_adj <- qr(cov(x_train_adj[y_train == "Pass", ]))$rank
+
+c(
+  Fail_rank = fail_rank_adj,
+  Pass_rank = pass_rank_adj,
+  Number_of_predictors = ncol(x_train_adj)
+)
+```
+```{r Fitting LDA & QDA}
+# Linear Discriminant Analysis
+lda_model <- lda(
+  x = x_train_adj,
+  grouping = y_train
+)
+
+# Quadratic Discriminant Analysis
+qda_model <- qda(
+  x = x_train_adj,
+  grouping = y_train
+)
+
+lda_model
+qda_model
+
+# LDA predictions
+lda_pred <- predict(lda_model, newdata = x_test_adj)$class
+
+# QDA predictions
+qda_pred <- predict(qda_model, newdata = x_test_adj)$class
+
+# Ensure consistent factor levels
+lda_pred <- factor(lda_pred, levels = c("Fail", "Pass"))
+qda_pred <- factor(qda_pred, levels = c("Fail", "Pass"))
+y_test <- factor(y_test, levels = c("Fail", "Pass"))
+
+# LDA evaluation
+lda_cm <- confusionMatrix(
+  lda_pred, y_test,
+  positive = "Fail"
+)
+
+# QDA evaluation
+qda_cm <- confusionMatrix(
+  qda_pred, y_test,
+  positive = "Fail"
+)
+
+lda_cm
+qda_cm
+```
+
+#### 1. Examine the suitability of the quantitative predictors for discriminant analysis. Discuss the assumptions of multivariate normality and covariance structures.
+
+Linear Discriminant Analysis (LDA) and Quadratic Discriminant Analysis (QDA) were applied to determine whether students could be classified into two academic performance categories: Fail and Pass. The outcome variable was derived from the final grade (G3), where students with grades below 10 were classified as Fail, while those with grades of 10 or higher were classified as Pass.
+
+The predictor variables consisted of demographic, family-related, school-related, and behavioral characteristics. The academic grade variables G1, G2, and G3 were excluded from the predictors to avoid using previous and final academic grades as direct inputs to the classification models. This allowed the analysis to focus on whether students' background and behavioral characteristics could distinguish between the two performance groups.
+
+The original dataset contained categorical, ordinal, and quantitative variables. Categorical predictors were converted into dummy variables, while numerical and ordinal-coded predictors were retained in numerical form. This resulted in 39 numerical columns after dummy encoding. The training and testing datasets were created using a stratified 70:30 partition, preserving the original outcome proportions. The training dataset contained 455 observations (70 Fail and 385 Pass), while the testing dataset contained 194 observations (30 Fail and 164 Pass).
+
+Both LDA and QDA assume that observations are independent and that predictors follow a multivariate normal distribution within each outcome group. However, strict multivariate normality is difficult to satisfy in this dataset because several predictors are ordinal-coded variables and dummy-coded categorical variables rather than continuous measurements.
+
+Mardia's test was conducted separately for the Fail and Pass groups using the 13 numerical and ordinal-coded predictors. For the Fail group, the skewness test produced a p-value of 0.0122, indicating a significant departure from multivariate normality at the 0.05 significance level. The kurtosis test, however, was not significant (p = 0.2905). For the Pass group, both skewness and kurtosis tests were statistically significant, with p-values of approximately 2.51 × 10^(-280) and 1.90 × 10^(-84), respectively. These findings provide evidence against the assumption of multivariate normality in both groups.
+
+Despite these violations, LDA and QDA were retained for analysis to examine their practical classification performance. Their results should nevertheless be interpreted cautiously because departures from multivariate normality may affect the reliability of their estimated discriminant functions and classification boundaries.
+
+#### 2. Perform an appropriate test for equality of covariance matrices, such as Box’s M-test, when applicable. Explain the implications of the results.
+
+An important distinction between LDA and QDA concerns their treatment of covariance matrices. LDA assumes that the predictor covariance matrices are equal across the outcome groups, allowing a common covariance matrix to be estimated. QDA does not impose this restriction and instead estimates a separate covariance matrix for each group.
+
+Box's M test was conducted to assess the equality of covariance matrices between the Fail and Pass groups. The test was performed using the 13 numerical and ordinal-coded predictors. The resulting Box's M statistic was 236.8001, with an approximate chi-square statistic of 221.0179, 91 degrees of freedom, and a p-value of 8.079 × 10^(-13).
+
+Since the p-value was considerably below the 0.05 significance level, the null hypothesis of equal covariance matrices was rejected. This suggests that the covariance structures of the two performance groups differ significantly among the variables examined. Consequently, the equal-covariance assumption required by LDA is not supported by this test, whereas QDA can accommodate unequal covariance structures.
+
+However, Box's M test is sensitive to departures from multivariate normality. Since the preceding Mardia tests also indicated violations of normality, the Box's M result should be interpreted cautiously. Furthermore, the test was conducted on the 13 numerical and ordinal-coded predictors rather than the complete dummy-coded predictor matrix.
+
+Before fitting the discriminant models, the covariance matrix ranks were also examined using the complete set of 39 dummy-coded predictors. The Fail group initially had a covariance matrix rank of 38, while the Pass group had a rank of 39. Eigenvalue inspection confirmed that the Fail covariance matrix contained an eigenvalue approximately equal to zero (1.12 × 10^(-15)), indicating singularity. QR decomposition identified the Mjobteacher dummy variable as a redundant predictor within the Fail group. This variable was subsequently excluded from both training and testing predictor matrices. After its exclusion, both groups had full-rank covariance matrices of rank 38, allowing the standard LDA and QDA models to be fitted.
+
+#### 3. Fit an LDA model and interpret the discriminant functions or classification results.
+
+LDA was fitted using the 38 adjusted predictors from the training dataset. The model estimated prior probabilities of 0.1538 for Fail and 0.8462 for Pass, reflecting the observed class distribution in the training data.
+
+LDA constructs a linear discriminant function that combines the predictors to distinguish between the two outcome groups. Since there were only two performance categories, the model produced one linear discriminant function (LD1).
+
+Among the estimated discriminant coefficients, higheryes had the largest positive coefficient (1.5630), followed by schoolMS (-1.0255) and failures (-0.9196) in absolute magnitude. Other relatively large coefficients included Fjobservices (-0.4439) and reasonother (-0.4300). These coefficients describe the contribution and direction of each predictor to the estimated discriminant function, conditional on the other predictors. However, they should not be interpreted independently as measures of variable importance or causal effects, particularly because the predictors have different measurement scales and include dummy-coded variables.
+
+The LDA model was evaluated using the testing dataset. Its confusion matrix showed that 14 students who actually failed were correctly classified as Fail, while 16 were incorrectly classified as Pass. Among the students who passed, 153 were correctly classified and 11 were incorrectly classified as Fail.
+
+The model achieved an overall accuracy of 86.08%, with a sensitivity of 46.67% and a specificity of 93.29%. Its positive predictive value for the Fail category was 56.00%, while its balanced accuracy was 69.98%. Cohen's Kappa was 0.4288, indicating moderate agreement beyond chance.
+
+These results suggest that LDA was relatively effective at identifying passing students but had more limited success in detecting failing students. Nevertheless, it identified a greater proportion of failing students than QDA, as discussed in the subsequent comparison.
+
+#### 4. Fit a QDA model and explain how its classification rule differs from LDA.
+
+QDA was fitted using the same 38 adjusted predictors and training observations as LDA. Unlike LDA, which uses a common pooled covariance matrix for all groups, QDA estimates a separate covariance matrix for each outcome group. This allows the classification boundaries to be quadratic rather than linear, making the method more flexible when the groups have different covariance structures.
+
+The QDA model was evaluated using the same testing dataset to ensure a consistent comparison with LDA. Its confusion matrix showed that only 5 of the 30 students who actually failed were correctly classified as Fail, while 25 were incorrectly classified as Pass. Among the 164 students who passed, 161 were correctly classified and only 3 were incorrectly classified as Fail.
+
+QDA achieved an overall accuracy of 85.57%, with a sensitivity of 16.67% and a specificity of 98.17%. Its positive predictive value for the Fail category was 62.50%, while its balanced accuracy was 57.42%. Cohen's Kappa was 0.2118, indicating lower agreement beyond chance compared with LDA.
+
+Although QDA was highly effective at identifying passing students, it performed poorly in detecting failing students. Its higher specificity came at the expense of substantially lower sensitivity. Thus, the flexibility of estimating separate covariance matrices did not translate into better classification performance for this dataset.
+
+#### 5. Use a training and test partition to evaluate both models. Present their confusion matrices
+and classification error rates.
+
+```{r}
+comparison_table <- data.frame(
+  Metric = c(
+    "Accuracy",
+    "Sensitivity (Fail)",
+    "Specificity (Pass)",
+    "Positive Predictive Value (Fail)",
+    "Balanced Accuracy",
+    "Cohen's Kappa"
+  ),
+  LDA = c(
+    lda_cm$overall["Accuracy"],
+    lda_cm$byClass["Sensitivity"],
+    lda_cm$byClass["Specificity"],
+    lda_cm$byClass["Pos Pred Value"],
+    lda_cm$byClass["Balanced Accuracy"],
+    lda_cm$overall["Kappa"]
+  ),
+  QDA = c(
+    qda_cm$overall["Accuracy"],
+    qda_cm$byClass["Sensitivity"],
+    qda_cm$byClass["Specificity"],
+    qda_cm$byClass["Pos Pred Value"],
+    qda_cm$byClass["Balanced Accuracy"],
+    qda_cm$overall["Kappa"]
+  )
+)
+
+comparison_table[, 2:3] <- round(
+  comparison_table[, 2:3] * 100, 2
+)
+
+comparison_table
+
+lda_cm$table
+qda_cm$table
+```
+
+#### 6. Compare the classification performance of LDA and QDA. Explain which method is more
+appropriate for your dataset and why.
+
+Although both models achieved similar overall accuracy, their classification behavior differed considerably. LDA identified 14 of the 30 failing students, compared with only 5 identified by QDA. In contrast, QDA correctly classified more passing students, with 161 correct classifications compared with 153 for LDA.
+
+The difference in performance is particularly important because the dataset has an imbalanced outcome distribution, with approximately 84.5% of students belonging to the Pass category. Consequently, overall accuracy alone may overstate the models' effectiveness. Both models' accuracies were only slightly higher than the No Information Rate of 84.54%. Furthermore, the accuracy tests did not indicate statistically significant improvements over this baseline, with p-values of 0.3160 for LDA and 0.3910 for QDA.
+
+Balanced accuracy provides a more informative comparison because it accounts for both sensitivity and specificity. LDA obtained a balanced accuracy of 69.98%, outperforming QDA's 57.42%. LDA also achieved a higher Cohen's Kappa of 0.4288 compared with QDA's 0.2118, indicating stronger agreement between predicted and actual classifications beyond chance.
+
+Based on these results, LDA is considered the more appropriate method between the two for the present research objective, particularly because identifying students who may fail is more important than simply classifying the majority Pass category. However, its sensitivity of 46.67% indicates that it still misses more than half of the actual failing students. Therefore, neither model should be considered highly reliable for identifying failing students using the selected background and behavioral predictors alone.
+
+## III. Logistic Regression and Alternative Classifiers
+
+#### 1. Fit a binary logistic regression model using appropriate quantitative and/or categorical predictors.
+
+```{r}
+# Create binary outcome: 1 = Fail, 0 = Pass
+train_df$Fail <- ifelse(train_df$performance == "Fail", 1, 0)
+test_df$Fail  <- ifelse(test_df$performance == "Fail", 1, 0)
+
+# Fit binary logistic regression
+logit_model <- glm(
+  Fail ~ . - performance - G1 - G2 - G3,
+  data = train_df,
+  family = binomial(link = "logit")
+)
+
+# Display model results
+summary(logit_model)
+```
+
+#### 2. Interpret the estimated coefficients in terms of log-odds and odds ratios. Include confidence intervals for important predictors.
+
+```{r}
+# Select statistically significant predictors
+important_predictors <- c(
+  "schoolMS",
+  "failures",
+  "higheryes",
+  "absences"
+)
+
+# Extract coefficients and profile-likelihood confidence intervals
+coef_est <- coef(logit_model)[important_predictors]
+ci <- confint(logit_model, parm = important_predictors)
+
+# Create odds ratio table
+odds_ratio_table <- data.frame(
+  Predictor = important_predictors,
+  Coefficient = coef_est,
+  Odds_Ratio = exp(coef_est),
+  CI_Lower = exp(ci[, 1]),
+  CI_Upper = exp(ci[, 2])
+)
+
+# Round results
+odds_ratio_table[, -1] <- round(
+  odds_ratio_table[, -1], 4
+)
+
+odds_ratio_table
+```
+
+The logistic regression coefficients represent changes in the log-odds of a student belonging to the Fail category, holding the other predictors constant. To make the results more interpretable, the coefficients were exponentiated to obtain odds ratios.
+
+Four predictors were statistically significant at the 5% significance level based on their individual coefficient tests: school, previous failures, intention to pursue higher education, and absences.
+
+Students from school MS had an estimated odds ratio of 5.41 relative to students from the reference school, GP. This indicates that, holding the other predictors constant, their estimated odds of failing were approximately 5.41 times those of students from GP.
+
+The number of previous failures also showed a positive association with the likelihood of failing. Each additional previous failure was associated with approximately 2.61 times the odds of failing, holding the other predictors constant.
+
+The intention to pursue higher education had a negative coefficient, with an odds ratio of 0.19. Students who intended to pursue higher education therefore had approximately 80.7% lower estimated odds of failing compared with those who did not, controlling for the other predictors.
+
+Finally, absences had an odds ratio of 1.09. This suggests that each additional absence was associated with approximately 9.2% higher odds of failing, holding the other predictors constant.
+
+The confidence intervals for these four predictors did not include 1, supporting their statistical significance at the 5% level. These findings represent adjusted associations and should not be interpreted as evidence of causal relationships.
+
+#### 3. Evaluate the significance of the model and its predictors using appropriate likelihood-ratio or deviance-based tests.
+
+```{r}
+# Overall likelihood-ratio test
+null_model <- glm(
+  Fail ~ 1,
+  data = train_df,
+  family = binomial(link = "logit")
+)
+
+anova(null_model, logit_model, test = "Chisq")
+
+# Individual predictor significance tests
+drop1(logit_model, test = "Chisq")
+```
+
+A likelihood-ratio test was conducted to determine whether the full logistic regression model provided a significantly better fit than an intercept-only model.
+
+The test produced a deviance reduction of 135.13 with 39 degrees of freedom and a p-value of 1.584 × 10^(-12). Since this value is below the 0.05 significance level, the null hypothesis was rejected. This indicates that the predictors, considered collectively, significantly improved the model's fit.
+
+Individual predictor contributions were further examined using likelihood-ratio tests through the drop1() function. Four predictors were statistically significant at the 5% level: school (p = 0.00001875), failures (p = 0.00002493), higher education intention (p = 0.0003125), and absences (p = 0.0169281).
+
+Age (p = 0.05969) and family relationships (p = 0.07484) were not statistically significant at the 5% level, although their p-values were below 0.10. The remaining predictors did not show statistically significant individual contributions at the selected significance level.
+
+Overall, the likelihood-ratio tests support the relevance of the full model and identify several predictors that contribute meaningfully to explaining the likelihood of academic failure.
+
+#### 4. Assess model adequacy using deviance, residual diagnostics, and influential-observation checks where appropriate.
+
+```{r}
+# 1. Deviance and residual degrees of freedom
+deviance(logit_model)
+df.residual(logit_model)
+
+# 2. Summary of deviance residuals
+summary(residuals(logit_model, type = "deviance"))
+
+# 3. Cook's distance
+cooks <- cooks.distance(logit_model)
+
+# Number of potentially influential observations
+sum(cooks > 4 / nrow(train_df))
+
+# Maximum Cook's distance
+max(cooks)
+
+# Observations exceeding the threshold
+which(cooks > 4 / nrow(train_df))
+
+# 4. Leverage values
+summary(hatvalues(logit_model))
+
+# 5. Diagnostic plots
+par(mfrow = c(2, 2))
+plot(logit_model)
+par(mfrow = c(1, 1))
+```
+
+Model adequacy was assessed using deviance, deviance residuals, Cook's distance, and leverage values.
+
+The fitted model had a residual deviance of 255.55 on 415 residual degrees of freedom. The deviance residuals ranged from -1.9711 to 3.0587, with a median of -0.2322. These values provide a summary of the differences between observed outcomes and the fitted model.
+
+Cook's distance was examined to identify potentially influential observations. Using the heuristic threshold of 4 divided by the number of training observations, 54 observations exceeded the threshold. However, the maximum Cook's distance was 0.0661. Exceeding this screening threshold does not automatically establish that an observation is excessively influential or erroneous; it indicates cases that may warrant further investigation.
+
+Leverage values ranged from 0.0009 to 0.4544, with a mean of 0.0879. The maximum value suggests that at least one observation had relatively high leverage compared with the others.
+
+These diagnostics indicate that some observations may have greater influence on the fitted model. Nevertheless, no observations were removed because the diagnostic results alone were insufficient to establish that they were invalid or should be excluded. The diagnostic plots were also generated for visual inspection, but the numerical results were used as the basis for the reported assessment.
+
+An additional concern was the unusually large negative coefficient and standard error associated with the Mjobteacher category. This may indicate sparse data or a separation-related estimation issue. Consequently, this coefficient should not be interpreted literally, and it highlights a limitation of the fitted model.
+
+#### 5. Develop a Classification and Regression Tree (CART) model as an alternative classifier. Explain the important splits and the resulting classification rules.
+
+```{r}
+# Fit the initial CART classification tree
+cart_model <- rpart(
+  performance ~ . - G1 - G2 - G3 - Fail,
+  data = train_df,
+  method = "class",
+  control = rpart.control(
+    cp = 0.001,
+    xval = 10,
+    maxdepth = 5
+  )
+)
+
+# Examine cross-validation results
+printcp(cart_model)
+
+# Display the unpruned tree
+print(cart_model)
+
+# Variable importance of the unpruned tree
+cart_importance <- sort(
+  cart_model$variable.importance,
+  decreasing = TRUE
+)
+
+cart_importance
+
+# Visualize the unpruned tree
+plot(cart_model, uniform = TRUE, margin = 0.1)
+text(cart_model, use.n = TRUE, all = TRUE, cex = 0.7)
+
+# Apply the 1-standard-error pruning rule
+min_xerror <- min(cart_model$cptable[, "xerror"])
+
+min_xstd <- cart_model$cptable[
+  which.min(cart_model$cptable[, "xerror"]),
+  "xstd"
+]
+
+cp_1se <- cart_model$cptable[
+  which(cart_model$cptable[, "xerror"] <= min_xerror + min_xstd)[1],
+  "CP"
+]
+
+# Produce the final pruned CART model
+cart_pruned <- prune(cart_model, cp = cp_1se)
+
+# Display the final model
+print(cart_pruned)
+
+# Variable importance of the final pruned model
+sort(cart_pruned$variable.importance, decreasing = TRUE)
+```
+
+A CART classification tree was fitted as an alternative to logistic regression using the same training dataset. The response variable was performance, and G1, G2, G3, and the numeric Fail variable were excluded from the predictors.
+
+The initial tree was fitted with a maximum depth of five, a complexity parameter of 0.001, and ten-fold cross-validation. The unpruned tree identified several predictors used in its construction, including failures, absences, freetime, health, school, guardian, mother's occupation, reason for choosing the school, and travel time.
+
+The most important predictor in the unpruned tree was the number of previous failures, with a variable-importance score of 18.22. It was followed by freetime (6.16), school (6.09), absences (6.00), health (5.24), and age (5.02).
+
+The first split was based on previous failures. Students with at least one previous failure had a considerably higher proportion of Fail classifications than students without previous failures. Among students without previous failures, the tree further separated observations according to school, followed by additional splits involving mother's occupation and guardian.
+
+Other branches considered factors such as health, reason for choosing the school, free time, and absences. These splits illustrate how CART can represent conditional relationships through a sequence of decision rules.
+
+However, cross-validation did not support retaining the additional splits. The minimum cross-validation error was achieved by the root-only tree, and the one-standard-error pruning rule also selected this simpler model. Consequently, the final pruned CART model contained no splits and classified every observation as Pass.
+
+Although the unpruned tree revealed potentially useful patterns, the cross-validation results indicate that these splits did not demonstrate sufficient improvement in predictive performance under the selected settings. Therefore, the final pruned tree was retained for the test-set evaluation rather than forcing a more complex model.
+
+#### 6. Evaluate the logistic regression and CART models using a test set. Compare their confusion matrices and classification performance.
+
+```{r}
+# Logistic regression predictions
+logit_prob <- predict(
+  logit_model,
+  newdata = test_df,
+  type = "response"
+)
+
+logit_pred <- factor(
+  ifelse(logit_prob >= 0.5, "Fail", "Pass"),
+  levels = c("Fail", "Pass")
+)
+
+# CART predictions using the final pruned tree
+cart_pred <- predict(
+  cart_pruned,
+  newdata = test_df,
+  type = "class"
+)
+
+cart_pred <- factor(
+  cart_pred,
+  levels = c("Fail", "Pass")
+)
+
+# Ensure consistent outcome levels
+y_test <- factor(
+  y_test,
+  levels = c("Fail", "Pass")
+)
+
+# Generate confusion matrices
+logit_cm <- confusionMatrix(
+  logit_pred,
+  y_test,
+  positive = "Fail"
+)
+
+cart_cm <- confusionMatrix(
+  cart_pred,
+  y_test,
+  positive = "Fail"
+)
+
+# Display results
+logit_cm
+cart_cm
+
+comparison <- data.frame(
+  Model = c("Logistic Regression", "CART"),
+  Accuracy = c(
+    as.numeric(logit_cm$overall["Accuracy"]),
+    as.numeric(cart_cm$overall["Accuracy"])
+  ),
+  Sensitivity = c(
+    as.numeric(logit_cm$byClass["Sensitivity"]),
+    as.numeric(cart_cm$byClass["Sensitivity"])
+  ),
+  Specificity = c(
+    as.numeric(logit_cm$byClass["Specificity"]),
+    as.numeric(cart_cm$byClass["Specificity"])
+  ),
+  Balanced_Accuracy = c(
+    as.numeric(logit_cm$byClass["Balanced Accuracy"]),
+    as.numeric(cart_cm$byClass["Balanced Accuracy"])
+  ),
+  Kappa = c(
+    as.numeric(logit_cm$overall["Kappa"]),
+    as.numeric(cart_cm$overall["Kappa"])
+  )
+)
+
+comparison[, -1] <- round(comparison[, -1], 4)
+
+comparison
+```
+
+The logistic regression and final pruned CART models were evaluated using the same test dataset of 194 observations. Logistic regression classified observations using a probability threshold of 0.50, while CART used the predictions from the one-standard-error-pruned tree.
+
+Logistic regression achieved an accuracy of 83.51%, a sensitivity of 30.00%, and a specificity of 93.29%. Its balanced accuracy was 61.65%, while Cohen's Kappa was 0.2696. From the confusion matrix, the model correctly identified 9 of the 30 students who actually failed, while misclassifying 21 failing students as Pass. It also correctly classified 153 of the 164 passing students.
+
+The final CART model achieved an accuracy of 84.54% and a specificity of 100%. However, its sensitivity was 0%, its balanced accuracy was 50%, and its Kappa was 0. This occurred because the model classified every test observation as Pass, correctly identifying all 164 passing students but failing to identify any of the 30 failing students.
+
+Although CART obtained slightly higher overall accuracy, this result is equivalent to the No Information Rate, which represents the accuracy obtained by always predicting the majority class. Logistic regression, despite its lower overall accuracy, demonstrated a greater ability to distinguish between the two academic outcomes.
+
+The results illustrate the effect of class imbalance on classification performance. Since approximately 84.5% of the observations belonged to the Pass category, a model that consistently predicts Pass can achieve relatively high accuracy without successfully identifying failing students.
+
+Overall, logistic regression performed better than the selected CART model in terms of sensitivity, balanced accuracy, and Cohen's Kappa. Nevertheless, its sensitivity of 30% indicates that it still missed most of the students who actually failed. Neither model demonstrated strong predictive performance for identifying academic failure.
+
+These findings suggest that demographic, family, school-related, and behavioral characteristics contain some information associated with academic performance, but they are not sufficient for reliably identifying failing students using the fitted models. Future improvements could consider class-imbalance techniques, alternative classification thresholds, regularized logistic regression, and more carefully tuned tree-based models. Any such improvements should be evaluated using an appropriate validation procedure rather than relying solely on training performance.
+## IV. Hierarchical Clustering and Distance Measures
+
+#### 1. Select and justify an appropriate distance measure. Explain why standardization is necessary or unnecessary for your selected variables.
+
+```{r}
+# Select the 30 non-grade predictors
+cluster_df <- port_df[, c(
+  "school", "sex", "age", "address", "famsize", "Pstatus",
+  "Medu", "Fedu", "Mjob", "Fjob", "reason", "guardian",
+  "traveltime", "studytime", "failures", "schoolsup",
+  "famsup", "paid", "activities", "nursery", "higher",
+  "internet", "romantic", "famrel", "freetime", "goout",
+  "Dalc", "Walc", "health", "absences"
+)]
+
+# Convert ordinal variables into ordered factors
+ordinal_vars <- c(
+  "Medu", "Fedu", "traveltime", "studytime", "failures",
+  "famrel", "freetime", "goout", "Dalc", "Walc", "health"
+)
+
+cluster_df[ordinal_vars] <- lapply(
+  cluster_df[ordinal_vars],
+  function(x) ordered(x, levels = sort(unique(x)))
+)
+
+# Check variable types
+str(cluster_df)
+
+# Calculate Gower distance
+gower_dist <- daisy(
+  cluster_df,
+  metric = "gower"
+)
+
+# Inspect the distance object
+summary(gower_dist)
+```
+
+Hierarchical clustering was performed using the Gower distance measure because the dataset contains a mixture of nominal, ordinal, and numerical variables. The clustering analysis included 30 predictors, excluding the academic grades (G1, G2, and G3) and the derived performance classification to focus on students' demographic, family, behavioral, and school-related characteristics.
+
+Gower distance was selected because it accommodates mixed-type data by calculating dissimilarities according to the nature of each variable. Numerical variables, namely age and absences, are normalized according to their observed ranges, while nominal variables are compared based on category matches and mismatches. Ordinal variables were converted into ordered factors so that their ranking information could be retained in the distance calculation.
+
+Unlike methods based exclusively on Euclidean distance, Gower distance does not require all variables to be numerical or measured on the same scale. Consequently, additional z-score standardization was not necessary for this analysis. This approach also avoided assigning arbitrary numerical distances to nominal categories.
+
+#### 2. Perform agglomerative hierarchical clustering using at least three linkage methods, selected from single, complete, average, and Ward’s method.
+
+```{r}
+# Single linkage
+hc_single <- hclust(gower_dist, method = "single")
+
+# Complete linkage
+hc_complete <- hclust(gower_dist, method = "complete")
+
+# Average linkage
+hc_average <- hclust(gower_dist, method = "average")
+
+# Basic summaries
+summary(hc_single)
+summary(hc_complete)
+summary(hc_average)
+
+# Final merge heights
+tail(hc_single$height, 10)
+tail(hc_complete$height, 10)
+tail(hc_average$height, 10)
+```
+
+Three agglomerative hierarchical clustering methods were applied using the same Gower dissimilarity matrix: single linkage, complete linkage, and average linkage.
+
+Single linkage calculates the distance between two clusters based on the minimum dissimilarity between their observations. This method can produce a chaining effect, in which clusters are progressively joined through individual observations. Complete linkage instead uses the maximum dissimilarity between observations in two clusters, generally favoring more compact groups. Average linkage calculates the average dissimilarity between observations across two clusters, providing an intermediate approach.
+
+Ward's method was not included because its standard minimum-variance formulation is based on squared Euclidean distances. Since the analysis used Gower dissimilarities for mixed-type variables, single, complete, and average linkage were selected as the more appropriate alternatives.
+
+#### 3. Construct and interpret the corresponding dendrograms.
+
+```{r}
+par(mfrow = c(1, 3))
+
+plot(hc_single,
+     labels = FALSE,
+     hang = -1,
+     main = "Single Linkage",
+     xlab = "Students",
+     ylab = "Gower Dissimilarity")
+
+plot(hc_complete,
+     labels = FALSE,
+     hang = -1,
+     main = "Complete Linkage",
+     xlab = "Students",
+     ylab = "Gower Dissimilarity")
+
+plot(hc_average,
+     labels = FALSE,
+     hang = -1,
+     main = "Average Linkage",
+     xlab = "Students",
+     ylab = "Gower Dissimilarity")
+
+par(mfrow = c(1, 1))
+```
+
+Dendrograms were constructed for all three linkage methods to visualize the hierarchical merging process. The vertical axis represents the dissimilarity level at which observations or previously formed clusters are joined. Larger merge heights indicate that more dissimilar groups are being combined.
+
+The three methods produce different hierarchical structures because they define inter-cluster dissimilarity differently. Single linkage is susceptible to chaining, while complete linkage tends to favor more compact clusters. Average linkage considers the average dissimilarity between cluster members.
+
+The dendrograms provided a visual basis for examining possible cluster divisions. However, the final selection of cluster solutions was supplemented by silhouette analysis and cluster-size comparisons rather than relying exclusively on visual inspection.
+
+#### 4. Determine a reasonable number of clusters and explain the basis for your selection.
+
+```{r}
+k_values <- 2:6
+
+sil_single <- sapply(k_values, function(k) {
+  mean(silhouette(cutree(hc_single, k = k), gower_dist)[, 3])
+})
+
+sil_complete <- sapply(k_values, function(k) {
+  mean(silhouette(cutree(hc_complete, k = k), gower_dist)[, 3])
+})
+
+sil_average <- sapply(k_values, function(k) {
+  mean(silhouette(cutree(hc_average, k = k), gower_dist)[, 3])
+})
+
+silhouette_results <- data.frame(
+  Clusters = k_values,
+  Single = sil_single,
+  Complete = sil_complete,
+  Average = sil_average
+)
+
+silhouette_results
+```
+
+The appropriate number of clusters was investigated by evaluating solutions containing two to six clusters. Average silhouette width was used to assess how well observations fit within their assigned clusters relative to neighboring clusters.
+
+Among the tested solutions, average linkage with two clusters obtained the highest silhouette width of 0.1975, followed by single linkage with two clusters at 0.1918. Complete linkage with two clusters obtained a silhouette width of 0.0974. However, all silhouette values were relatively low, suggesting weak separation between the resulting groups.
+
+Cluster-size comparisons further revealed substantial differences among the linkage methods. At two clusters, single linkage produced groups containing 648 and 1 observations, while average linkage produced groups containing 644 and 5 observations. Complete linkage generated a more balanced partition, with 408 and 241 observations.
+
+Although the two-cluster average-linkage solution achieved the highest silhouette width, its extreme imbalance limited its usefulness for describing student profiles. Complete linkage was therefore examined further. Its six-cluster solution produced groups containing 201, 101, 159, 48, 93, and 47 observations, respectively.
+
+The six-cluster complete-linkage solution was selected for the subsequent descriptive analysis because it provided more differentiated and reasonably populated groups. This selection prioritized descriptive usefulness and cluster-size balance rather than maximizing silhouette width. Nevertheless, its silhouette width of 0.0239 indicates weak cluster separation. Thus, the resulting groups should be interpreted as exploratory profiles rather than strongly separated natural student categories.
+
+#### 5. Describe the characteristics of the resulting clusters using appropriate summaries and visualizations.
+
+```{r}
+# Assign students to two clusters using average linkage
+cluster_avg2 <- cutree(hc_average, k = 2)
+
+# Add cluster membership to the dataset
+cluster_results <- cluster_df
+cluster_results$Cluster <- factor(cluster_avg2)
+
+# Number of students in each cluster
+cluster_sizes <- table(cluster_results$Cluster)
+
+cluster_sizes
+
+# Percentage of students in each cluster
+round(prop.table(cluster_sizes) * 100, 2)
+
+numeric_summary <- aggregate(
+  cbind(age, absences) ~ Cluster,
+  data = cluster_results,
+  FUN = function(x) c(
+    Mean = mean(x),
+    Median = median(x),
+    SD = sd(x)
+  )
+)
+
+print(numeric_summary)
+
+ordinal_vars <- c(
+  "Medu", "Fedu", "traveltime", "studytime", "failures",
+  "famrel", "freetime", "goout", "Dalc", "Walc", "health"
+)
+
+ordinal_summary <- do.call(rbind, lapply(ordinal_vars, function(v) {
+  data.frame(
+    Variable = v,
+    Cluster_1_Median = median(as.numeric(cluster_results[cluster_results$Cluster == "1", v])),
+    Cluster_2_Median = median(as.numeric(cluster_results[cluster_results$Cluster == "2", v]))
+  )
+}))
+
+print(ordinal_summary)
+
+categorical_vars <- c(
+  "school", "sex", "address", "Mjob", "Fjob",
+  "guardian", "schoolsup", "famsup", "higher", "internet"
+)
+
+for (v in categorical_vars) {
+  cat("\nVariable:", v, "\n")
+  print(round(
+    prop.table(table(cluster_results$Cluster, cluster_results[[v]]), 1) * 100,
+    2
+  ))
+}
+```
+
+The six-cluster complete-linkage solution was examined using numerical summaries, ordinal medians, and categorical percentage distributions.
+
+The numerical summaries showed differences in age and absences across clusters. Cluster 4 had the highest mean age (17.13 years) and mean absences (5.52), whereas Cluster 5 had the lowest mean absences (2.99). Cluster 2 had the lowest mean age (16.36 years), while Cluster 6 had the highest (17.23 years).
+
+Differences were also observed in the ordinal characteristics. Cluster 3 had the highest median parental education levels, with a maternal education median of 5 and paternal education median of 4. Cluster 6 had the lowest paternal education median of 2. Cluster 4 showed higher median free time and going-out frequency, with values of 3.5 and 4, respectively. It also had higher median alcohol-consumption frequency scores than the other clusters. In contrast, study time, previous failures, and family relationship quality had identical medians across all six clusters.
+
+The categorical distributions revealed further distinctions. Clusters 1 and 3 were predominantly composed of students from school GP, whereas Clusters 5 and 6 were predominantly from school MS. Clusters 1, 3, and 4 had mostly urban students, while Clusters 2 and 6 had higher proportions of rural students.
+
+Cluster 3 was characterized by high participation in extracurricular activities (84.3%) and relatively high parental education levels. Cluster 5 had the highest proportion of students citing course as their reason for choosing their school (72.0%) and the lowest proportion reporting internet access (46.2%). Cluster 4 was predominantly male (83.3%) and had comparatively high proportions of parents working in service occupations. Cluster 6 was predominantly female (80.9%) and had the highest proportion reporting a romantic relationship (91.5%).
+
+These profiles illustrate differences in the demographic, family, and behavioral composition of the resulting groups. However, the clusters are descriptive and should not be interpreted as evidence of causal relationships or definitive student classifications. The smaller sizes of Clusters 4 and 6 also warrant caution when interpreting their characteristics.
+
+#### 6. Compare the cluster solutions obtained from the different linkage methods.
+
+```{r}
+# Cut each hierarchical solution into two clusters
+cluster_single_2 <- cutree(hc_single, k = 2)
+cluster_complete_2 <- cutree(hc_complete, k = 2)
+cluster_average_2 <- cutree(hc_average, k = 2)
+
+# Compare cluster sizes
+cluster_sizes <- data.frame(
+  Linkage = c("Single", "Complete", "Average"),
+  Cluster_1 = c(
+    sum(cluster_single_2 == 1),
+    sum(cluster_complete_2 == 1),
+    sum(cluster_average_2 == 1)
+  ),
+  Cluster_2 = c(
+    sum(cluster_single_2 == 2),
+    sum(cluster_complete_2 == 2),
+    sum(cluster_average_2 == 2)
+  )
+)
+
+cluster_sizes
+
+complete_sizes <- lapply(2:6, function(k) {
+  table(cutree(hc_complete, k = k))
+})
+
+names(complete_sizes) <- paste0("k=", 2:6)
+
+complete_sizes
+```
+```{r}
+# Assign students to six complete-linkage clusters
+cluster_complete_6 <- cutree(hc_complete, k = 6)
+
+# Add cluster labels to the dataset
+cluster_profile <- cluster_df
+cluster_profile$Cluster <- factor(cluster_complete_6)
+
+# Cluster sizes
+table(cluster_profile$Cluster)
+
+# Numerical summaries
+numeric_summary <- aggregate(
+  cbind(age, absences) ~ Cluster,
+  data = cluster_profile,
+  FUN = function(x) c(
+    Mean = mean(x),
+    Median = median(x),
+    SD = sd(x)
+  )
+)
+
+numeric_summary
+
+numeric_summary <- do.call(
+  rbind,
+  lapply(split(cluster_profile, cluster_profile$Cluster), function(d) {
+    data.frame(
+      Age_Mean = mean(d$age),
+      Age_Median = median(d$age),
+      Age_SD = sd(d$age),
+      Absences_Mean = mean(d$absences),
+      Absences_Median = median(d$absences),
+      Absences_SD = sd(d$absences)
+    )
+  })
+)
+
+numeric_summary$Cluster <- rownames(numeric_summary)
+rownames(numeric_summary) <- NULL
+
+numeric_summary <- numeric_summary[
+  , c("Cluster", "Age_Mean", "Age_Median", "Age_SD",
+      "Absences_Mean", "Absences_Median", "Absences_SD")
+]
+
+numeric_summary
+```
+```{r}
+ordinal_vars <- c(
+  "Medu", "Fedu", "traveltime", "studytime", "failures",
+  "famrel", "freetime", "goout", "Dalc", "Walc", "health"
+)
+
+ordinal_summary <- do.call(
+  rbind,
+  lapply(split(cluster_profile, cluster_profile$Cluster), function(d) {
+    sapply(ordinal_vars, function(v) {
+      median(as.numeric(d[[v]]))
+    })
+  })
+)
+
+ordinal_summary <- as.data.frame(ordinal_summary)
+ordinal_summary$Cluster <- rownames(ordinal_summary)
+rownames(ordinal_summary) <- NULL
+
+ordinal_summary <- ordinal_summary[
+  , c("Cluster", ordinal_vars)
+]
+
+print(ordinal_summary, row.names = FALSE)
+```
+```{r}
+categorical_vars <- c(
+  "school", "sex", "address", "famsize", "Pstatus",
+  "Mjob", "Fjob", "reason", "guardian",
+  "schoolsup", "famsup", "paid", "activities",
+  "nursery", "higher", "internet", "romantic"
+)
+
+for (v in categorical_vars) {
+  cat("\nVariable:", v, "\n")
+
+  tab <- prop.table(
+    table(cluster_profile$Cluster, cluster_profile[[v]]),
+    margin = 1
+  ) * 100
+
+  print(round(tab, 1))
+}
+```
+```{r}
+# Generate six-cluster assignments for all linkage methods
+cluster_single_6 <- cutree(hc_single, k = 6)
+cluster_complete_6 <- cutree(hc_complete, k = 6)
+cluster_average_6 <- cutree(hc_average, k = 6)
+
+# Calculate pairwise Adjusted Rand Indices
+ari_results <- data.frame(
+  Comparison = c(
+    "Single vs Complete",
+    "Single vs Average",
+    "Complete vs Average"
+  ),
+  ARI = c(
+    adjustedRandIndex(cluster_single_6, cluster_complete_6),
+    adjustedRandIndex(cluster_single_6, cluster_average_6),
+    adjustedRandIndex(cluster_complete_6, cluster_average_6)
+  )
+)
+
+ari_results
+```
+
+The three linkage methods produced substantially different clustering results. At two clusters, single linkage generated a highly imbalanced partition of 648 and 1 observations, while average linkage generated groups of 644 and 5 observations. Complete linkage produced a more balanced division of 408 and 241 observations.
+
+The adjusted Rand index (ARI) was used to quantify the agreement between the cluster assignments obtained from the three methods at six clusters. The ARI values were 0.0010 for single versus complete linkage, 0.1735 for single versus average linkage, and 0.0143 for complete versus average linkage. These values indicate very low agreement between the clustering solutions, suggesting that the resulting partitions are highly sensitive to the choice of linkage method.
+
+Overall, complete linkage was selected for the descriptive profiling of students because it produced more balanced and interpretable cluster sizes than the alternatives. However, the low silhouette values and weak agreement across linkage methods indicate that the dataset does not exhibit strongly defined and consistent cluster structures under the methods examined. Therefore, the six-cluster solution is best regarded as an exploratory representation of student characteristics rather than a definitive segmentation.
+
+## V. Nonhierarchical and Model-Based Clustering
+
+#### 1. Perform K-means clustering using several values of K, preferably from 2 to 6.
+
+```{r}
+# Select numerical and ordinal predictors
+cluster_numeric <- port_df[, c(
+  "age", "absences",
+  "Medu", "Fedu", "traveltime", "studytime",
+  "failures", "famrel", "freetime", "goout",
+  "Dalc", "Walc", "health"
+)]
+
+# Standardize all selected variables
+cluster_numeric_scaled <- scale(cluster_numeric)
+
+# Check the resulting dataset
+dim(cluster_numeric_scaled)
+summary(cluster_numeric_scaled)
+```
+```{r}
+set.seed(123)
+
+kmeans_models <- lapply(2:6, function(k) {
+  kmeans(
+    cluster_numeric_scaled,
+    centers = k,
+    nstart = 25
+  )
+})
+
+names(kmeans_models) <- paste0("K", 2:6)
+
+kmeans_sizes <- do.call(rbind, lapply(2:6, function(k) {
+  sizes <- kmeans_models[[paste0("K", k)]]$size
+
+  data.frame(
+    K = k,
+    t(as.data.frame(replace(
+      rep(NA_integer_, 6),
+      seq_along(sizes),
+      sizes
+    )))
+  )
+}))
+
+colnames(kmeans_sizes) <- c(
+  "K", paste0("Cluster_", 1:6)
+)
+
+kmeans_sizes
+```
+
+K-means clustering was performed using five different values of K, ranging from 2 to 6. The analysis used 13 numerical and ordinal predictors: age, absences, mother's education, father's education, travel time, study time, previous failures, family relationship quality, free time, going out, workday alcohol consumption, weekend alcohol consumption, and health status. The grade variables (G1, G2, and G3), the derived performance variable, and nominal categorical variables were excluded. Nominal variables were excluded because converting their categories into numerical values would impose artificial numerical distances between categories.
+
+Before clustering, all 13 predictors were standardized using z-score standardization. This ensured that variables measured on different numerical scales contributed more comparably to the Euclidean distance calculations. Ordinal variables were treated as approximately equally spaced numerical measurements, which is a limitation of this approach.
+
+K-means solutions were generated for K = 2, 3, 4, 5, and 6. Each solution used 25 different initial configurations (nstart = 25) and a maximum of 100 iterations. A fixed random seed of 123 was used to make the results reproducible.
+
+#### 2. Examine the within-cluster sum of squares (WCSS) and use an appropriate criterion, such as the elbow method, to justify the selected number of clusters.
+
+```{r}
+wcss_results <- data.frame(
+  K = 2:6,
+  WCSS = sapply(kmeans_models, function(model) model$tot.withinss)
+)
+
+wcss_results
+
+# Elbow plot
+plot(
+  wcss_results$K,
+  wcss_results$WCSS,
+  type = "b",
+  pch = 19,
+  xlab = "Number of Clusters (K)",
+  ylab = "Total Within-Cluster Sum of Squares",
+  main = "K-means Elbow Method"
+)
+```
+
+The within-cluster sum of squares (WCSS) was examined to determine an appropriate number of clusters. The WCSS decreased as the number of clusters increased, with values of 7446.234, 6785.420, 6368.919, 6083.624, and 5859.622 for K = 2 through K = 6, respectively.
+
+The largest reduction in WCSS occurred when increasing the number of clusters from 2 to 3, with a reduction of 660.814. Subsequent reductions became progressively smaller, suggesting diminishing improvements from adding more clusters. Although the elbow was not sharply defined, K = 3 was selected as a reasonable solution based on the observed pattern.
+
+The three resulting clusters contained 242, 268, and 139 students, respectively. These cluster sizes were relatively balanced, making the three-cluster solution suitable for further descriptive analysis.
+
+#### 3. Explain the influence of initialization and the importance of using multiple starting configurations.
+
+K-means clustering is sensitive to the initial placement of cluster centroids. Different initial configurations can lead to different final solutions because the algorithm may converge to local minima rather than the global minimum of the within-cluster sum of squares.
+
+To reduce this sensitivity, 25 initial configurations were evaluated for each value of K using the nstart = 25 argument. The algorithm retained the solution with the lowest within-cluster sum of squares among the attempted configurations. Furthermore, set.seed(123) was specified to ensure that the random initialization process could be reproduced. These measures improve the reliability and reproducibility of the clustering results.
+
+#### 4. Perform model-based clustering using an appropriate mixture-model approach.
+
+```{r}
+set.seed(123)
+
+gmm_model <- Mclust(
+  cluster_numeric_scaled,
+  G = 2:6
+)
+
+summary(gmm_model)
+```
+
+Model-based clustering was performed using Gaussian finite mixture models through the mclust package. Unlike K-means, which assigns observations according to their distances from cluster centroids, model-based clustering assumes that the observations originate from a mixture of probability distributions. Each component represents a potential cluster, and the Expectation-Maximization (EM) algorithm estimates the model parameters and cluster membership probabilities.
+
+The analysis considered solutions containing between 2 and 6 components and evaluated different covariance structures. The selected model was an EEV model with six components. This covariance structure assumes equal volume and shape across components while allowing their orientations to vary.
+
+The resulting hard cluster assignments contained 140, 400, 28, 23, 30, and 28 students across the six components, respectively. The largest component contained approximately 61.63% of the observations, while the other components were substantially smaller. This indicates that the selected model produced an uneven distribution of cluster membership.
+
+#### 5. Compare candidate models or numbers of clusters using AIC and/or BIC.
+
+```{r}
+# Display the BIC values for candidate models
+summary(gmm_model, parameters = TRUE)
+
+# Retrieve the full BIC matrix
+gmm_model$BIC
+
+# Identify the selected model
+gmm_model$modelName
+gmm_model$G
+```
+
+The Bayesian Information Criterion (BIC) was used to compare the candidate Gaussian mixture models. The model with the highest BIC was preferred among the evaluated alternatives.
+
+The EEV model with six components obtained the highest BIC of -21408.53. The next-best candidate was the VEV model with three components, with a BIC of -21622.29, followed by the VEV model with two components, with a BIC of -21814.20.
+
+Based on these results, the EEV six-component model was selected. Although BIC favors this model among the candidates considered, its selection does not necessarily establish that six naturally distinct student populations exist. The presence of several small components also warrants caution when interpreting the resulting groups.
+
+#### 6. Compare the K-means and model-based solutions in terms of cluster membership, cluster sizes, and cluster profiles.
+
+```{r}
+gmm_clusters <- gmm_model$classification
+
+gmm_profile <- cluster_numeric
+gmm_profile$Cluster <- factor(gmm_clusters)
+
+gmm_sizes <- as.data.frame(
+  table(gmm_profile$Cluster)
+)
+
+colnames(gmm_sizes) <- c("Cluster", "Size")
+
+gmm_sizes$Percentage <- round(
+  100 * gmm_sizes$Size / nrow(gmm_profile),
+  2
+)
+
+gmm_sizes
+```
+```{r}
+gmm_means <- aggregate(
+  . ~ Cluster,
+  data = gmm_profile,
+  FUN = mean
+)
+
+gmm_medians <- aggregate(
+  . ~ Cluster,
+  data = gmm_profile,
+  FUN = median
+)
+
+gmm_means
+gmm_medians
+```
+```{r}
+# Compare selected solutions: K-means K=3 vs GMM K=6
+ari_selected <- adjustedRandIndex(
+  kmeans_models[["K3"]]$cluster,
+  gmm_model$classification
+)
+
+# Compare equal-sized solutions: K-means K=6 vs GMM K=6
+ari_six <- adjustedRandIndex(
+  kmeans_models[["K6"]]$cluster,
+  gmm_model$classification
+)
+
+# Display ARI results
+ari_comparison <- data.frame(
+  Comparison = c(
+    "K-means K=3 vs GMM K=6",
+    "K-means K=6 vs GMM K=6"
+  ),
+  ARI = c(ari_selected, ari_six)
+)
+
+ari_comparison
+
+# Membership cross-tabulation for selected solutions
+table(
+  KMeans_K3 = kmeans_models[["K3"]]$cluster,
+  GMM_K6 = gmm_model$classification
+)
+```
+
+The selected K-means solution with three clusters and the selected Gaussian mixture model with six components produced different cluster membership distributions. K-means generated relatively balanced groups containing 242, 268, and 139 students. In contrast, the Gaussian mixture model produced a substantially larger second component containing 400 students, while its remaining components contained between 23 and 140 students.
+
+Their cluster profiles also revealed different patterns. The K-means solution identified a group characterized by relatively high parental education and low average absences and previous failures, another group with comparatively lower parental education, and a third group with higher average absences, previous failures, and social and leisure activity indicators. The Gaussian mixture model separated the observations into more components, including smaller groups characterized by higher average absences or previous failures. For example, its fourth component had the highest mean number of absences (12.87), while its fifth component had the highest mean number of previous failures (1.90).
+
+The Adjusted Rand Index (ARI) was used to evaluate agreement between the cluster assignments. Comparing the selected K-means three-cluster solution with the six-component Gaussian mixture model produced an ARI of 0.1776. Comparing the two methods when both used six clusters resulted in an ARI of 0.2237. Both values indicate relatively weak agreement between the clustering solutions.
+
+The membership cross-tabulation further demonstrated that the assignments were not equivalent. For example, 202 of the 242 observations in K-means Cluster 1 were assigned to GMM Cluster 2. Similarly, 183 of the 268 observations in K-means Cluster 2 were also assigned to GMM Cluster 2. The third K-means cluster was distributed across several GMM components. These results suggest that the two methods identify different group structures rather than consistently reproducing the same student groupings.
+
+Overall, K-means provided a more balanced and relatively straightforward three-cluster solution, while model-based clustering selected a more complex six-component solution according to BIC. However, the weak ARI values indicate that the resulting memberships are sensitive to the clustering method. Furthermore, both approaches treated ordinal predictors as approximately continuous numerical measurements and excluded nominal categorical variables. Consequently, the identified clusters should be interpreted as exploratory statistical groupings rather than definitive or naturally occurring student categories.
+
+## VI. Multidimensional Scaling (MDS)
+
+#### 1. Construct an appropriate dissimilarity matrix using your selected quantitative variables.
+
+```{r}
+# Select the 13 numerical and ordinal variables
+mds_data <- port_df[, c(
+  "age", "absences",
+  "Medu", "Fedu", "traveltime", "studytime",
+  "failures", "famrel", "freetime", "goout",
+  "Dalc", "Walc", "health"
+)]
+
+# Standardize the variables
+mds_scaled <- scale(mds_data)
+
+# Calculate Euclidean dissimilarities
+mds_dist <- dist(mds_scaled, method = "euclidean")
+
+# Examine the dissimilarity matrix
+summary(as.vector(mds_dist))
+
+# Perform classical metric MDS in two dimensions
+mds_classical <- cmdscale(
+  mds_dist,
+  k = 2,
+  eig = TRUE
+)
+
+# Examine the coordinates
+head(mds_classical$points)
+
+# Examine eigenvalues
+mds_classical$eig
+```
+
+
+#### 2. Perform classical metric MDS and nonmetric MDS using a two-dimensional configuration.
+
+```{r}
+# Create a copy of the distance matrix
+mds_dist_adjusted <- as.matrix(mds_dist)
+
+# Replace zero distances with a very small positive value
+mds_dist_adjusted[mds_dist_adjusted == 0] <- 1e-10
+
+# Convert back to a distance object
+mds_dist_adjusted <- as.dist(mds_dist_adjusted)
+
+mds_nonmetric <- isoMDS(
+  mds_dist_adjusted,
+  y = mds_classical$points,
+  k = 2,
+  maxit = 100,
+  trace = TRUE
+)
+
+# Examine stress and coordinates
+mds_nonmetric$stress
+head(mds_nonmetric$points)
+```
+
+#### 3. Examine the stress values and, when appropriate, compare stress across different dimensions.
+
+```{r}
+
+# Original dissimilarities as a numeric vector
+original_dist <- as.vector(mds_dist_adjusted)
+
+# Store results
+stress_results <- data.frame(
+  Dimensions = 1:3,
+  Metric_Stress = NA_real_,
+  Nonmetric_Stress = NA_real_
+)
+
+for (k in 1:3) {
+
+  # Classical metric MDS
+  metric_fit <- cmdscale(
+    mds_dist_adjusted,
+    k = k
+  )
+
+  metric_fitted_dist <- as.vector(dist(metric_fit))
+
+  # Calculate normalized metric stress
+  stress_results$Metric_Stress[k] <-
+    sqrt(sum((original_dist - metric_fitted_dist)^2) /
+           sum(original_dist^2)) * 100
+
+  # Nonmetric MDS
+  initial_config <- metric_fit
+
+  nonmetric_fit <- isoMDS(
+    mds_dist_adjusted,
+    y = initial_config,
+    k = k,
+    maxit = 100,
+    trace = FALSE
+  )
+
+  stress_results$Nonmetric_Stress[k] <-
+    nonmetric_fit$stress
+}
+
+stress_results
+```
+
+Both methods exhibited decreasing stress as the number of dimensions increased, indicating that higher-dimensional configurations provided better representations of the original dissimilarity structure.
+
+For classical metric MDS, stress decreased from 68.474% in one dimension to 51.402% in two dimensions and 41.443% in three dimensions. Similarly, nonmetric MDS showed a decrease from 44.724% to 25.719% and then to 19.096% across the same dimensional configurations.
+
+The nonmetric MDS solution consistently produced lower stress values than the metric solution. This suggests that preserving the relative ordering of dissimilarities was more effective than preserving their exact magnitudes in the reduced configurations. Nevertheless, the two-dimensional solutions still exhibited considerable distortion, particularly in the classical metric MDS representation. The reduction in stress when moving from two to three dimensions further indicates that additional dimensions retain information that cannot be adequately represented in a two-dimensional space.
+
+#### 4. Present the resulting ordination plots and identify meaningful patterns or groupings.
+
+```{r}
+# Assign colors based on performance
+performance_colors <- ifelse(
+  port_df$performance == "Pass",
+  "steelblue",
+  "tomato"
+)
+
+# Display both MDS configurations
+par(mfrow = c(1, 2))
+
+# Classical metric MDS
+plot(
+  mds_classical$points,
+  col = performance_colors,
+  pch = 19,
+  cex = 0.7,
+  xlab = "Dimension 1",
+  ylab = "Dimension 2",
+  main = "Classical Metric MDS"
+)
+
+legend(
+  "topright",
+  legend = c("Fail", "Pass"),
+  col = c("tomato", "steelblue"),
+  pch = 19,
+  cex = 0.8
+)
+
+# Nonmetric MDS
+plot(
+  mds_nonmetric$points,
+  col = performance_colors,
+  pch = 19,
+  cex = 0.7,
+  xlab = "Dimension 1",
+  ylab = "Dimension 2",
+  main = "Nonmetric MDS"
+)
+
+legend(
+  "topright",
+  legend = c("Fail", "Pass"),
+  col = c("tomato", "steelblue"),
+  pch = 19,
+  cex = 0.8
+)
+
+# Restore default plotting layout
+par(mfrow = c(1, 1))
+```
+The two-dimensional configurations from classical metric and nonmetric MDS were visualized through ordination plots, with observations colored according to their performance classification. The performance variable was used only for visualization and was not included in the construction of the dissimilarity matrix.
+
+Both plots exhibited a dense concentration of observations, with most students occupying a central-to-right region of the configurations. Several observations were also distributed farther from this main concentration, suggesting that some students had less common combinations of the selected characteristics.
+
+A substantial overlap between the Fail and Pass groups was observed in both plots. Although Pass observations were more numerous, consistent with their larger proportion in the dataset, Fail observations were distributed throughout the same general regions. No clearly separated region exclusively occupied by either performance group was evident.
+
+This overlap suggests that the selected characteristics do not produce a distinct separation between students who passed and those who failed in the two-dimensional representations. However, this observation should not be interpreted as evidence that these characteristics have no relationship with academic performance.
+
+#### 5. Discuss how well the low-dimensional representations preserve the original similarities or dissimilarities among observations.
+
+The stress results indicate that reducing the original 13-dimensional dissimilarity structure into two dimensions resulted in a considerable loss of information.
+
+Classical metric MDS obtained a stress value of 51.402%, suggesting substantial discrepancies between the original pairwise distances and those represented in the two-dimensional configuration. Nonmetric MDS performed better, obtaining a stress value of 25.719%, although this still indicates that the reduced representation does not fully preserve the original dissimilarity structure.
+
+The improvement in stress when increasing the dimensionality from two to three further demonstrates the limitations of the two-dimensional representations. While the ordination plots provide a useful visual summary of the overall distribution and possible groupings of students, they should not be treated as fully accurate representations of the original relationships among all observations.
+
+#### 6. Compare the metric and nonmetric MDS solutions.
+Overall, classical metric and nonmetric MDS produced broadly similar visual patterns, particularly in terms of the dense concentration of observations and the substantial overlap between the Fail and Pass groups. However, their approaches to representing dissimilarities resulted in different levels of stress.
+
+Classical metric MDS attempts to preserve the actual magnitudes of the original distances, whereas nonmetric MDS focuses on preserving their relative ordering. The consistently lower stress values obtained through nonmetric MDS suggest that the relative ordering of student dissimilarities could be represented more effectively than their exact magnitudes in the reduced configurations.
+
+Furthermore, the two-dimensional plots demonstrate that neither method produced a clear separation between the performance groups. Although nonmetric MDS provided a better representation according to the calculated stress values, both methods revealed similar broad patterns in the distribution of observations.
+
+In conclusion, nonmetric MDS provided the better-fitting two-dimensional representation among the two methods examined. However, the stress values indicate that considerable information from the original dissimilarity structure was still lost during dimensionality reduction. Therefore, the two-dimensional configurations are most appropriately interpreted as visual summaries of the students' relationships rather than complete representations of their original multidimensional dissimilarities.
+
+## VII. Correspondence Analysis
+
+#### 1. Construct and present the contingency table using the selected categorical variables.
+
+```{r}
+# Construct contingency table
+mjob_fjob_table <- table(
+  port_df$Mjob,
+  port_df$Fjob
+)
+
+# Display contingency table
+mjob_fjob_table
+
+# Calculate row and column totals
+addmargins(mjob_fjob_table)
+```
+Correspondence Analysis was performed to examine the association between the occupations of students' mothers and fathers. The categorical variables selected were Mjob (mother's occupation) and Fjob (father's occupation), both consisting of five categories: at_home, health, other, services, and teacher.
+
+A contingency table was constructed to summarize the frequency distribution of the two variables across their possible combinations.
+
+The table shows that the most frequent mother's occupation category was other, with 258 observations, while the most frequent father's occupation category was also other, with 367 observations. The largest individual cell was the other–other combination, containing 183 students. These frequencies provide an initial indication of the distribution of parental occupations, although statistical testing is necessary to determine whether the variables are associated.
+
+#### 2. Compute and interpret the row and column profiles.
+
+```{r}
+# Calculate row profiles
+row_profiles <- prop.table(mjob_fjob_table, margin = 1)
+
+# Calculate column profiles
+column_profiles <- prop.table(mjob_fjob_table, margin = 2)
+
+# Display row profiles as percentages
+row_profiles
+
+# Display column profiles as percentages
+column_profiles
+```
+Row and column profiles were calculated to examine the relative distribution of occupational categories.
+
+Row profiles were obtained by dividing each cell frequency by its corresponding row total. These proportions describe the distribution of fathers' occupations within each mother's occupation category.
+
+The row profiles revealed that among students whose mothers were classified as at_home, 57.04% had fathers classified as other, followed by 26.67% in services. For mothers classified as health, the largest proportion of fathers belonged to other at 43.75%, followed by services at 31.25%.
+
+Among mothers classified as other, 70.93% also had fathers in the other category, representing the highest proportion within this row. For mothers classified as services, the other and services categories accounted for 42.65% and 43.38%, respectively. Finally, among mothers classified as teacher, 38.89% had fathers classified as other, while 22.22% had fathers in the teacher category.
+
+Column profiles were obtained by dividing each cell frequency by its corresponding column total. These proportions describe the distribution of mothers' occupations within each father's occupation category.
+
+Among fathers classified as at_home, 42.86% of mothers were also classified as at_home. For fathers classified as health, the largest proportion of mothers belonged to the health category at 39.13%, followed by teacher at 21.74%.
+
+Among fathers classified as other, 49.86% of mothers were also classified as other. For fathers classified as services, the largest proportion of mothers belonged to services at 32.60%, followed by other at 27.62%. Lastly, among fathers classified as teacher, 44.44% of mothers were also classified as teacher.
+
+Overall, the row and column profiles suggest some concentration in matching occupational categories, particularly for other, health, and teacher. However, these descriptive patterns alone are insufficient to establish statistical association.
+
+#### 3. Construct the correspondence matrix and identify the row and column marginal masses.
+
+```{r}
+# Construct correspondence matrix
+correspondence_matrix <- mjob_fjob_table / sum(mjob_fjob_table)
+
+# Calculate row marginal masses
+row_masses <- rowSums(correspondence_matrix)
+
+# Calculate column marginal masses
+column_masses <- colSums(correspondence_matrix)
+
+round(correspondence_matrix, 4)
+
+# Display row marginal masses
+data.frame(row_masses)
+
+# Display column marginal masses
+data.frame(column_masses)
+```
+
+The correspondence matrix was constructed by dividing each frequency in the contingency table by the total number of observations, (n=649). Each entry therefore represents the proportion of the entire dataset belonging to a particular combination of maternal and paternal occupations.
+
+The results indicate that other is the most prevalent category for both parents, accounting for approximately 39.75% of mothers' occupations and 56.55% of fathers' occupations. These marginal distributions provide the reference proportions used in the subsequent correspondence analysis.
+
+#### 4. Examine the association between the categorical variables using an appropriate chi-square test of independence.
+
+```{r}
+# Perform chi-square test of independence
+chi_result <- chisq.test(mjob_fjob_table)
+
+# Display observed frequencies
+chi_result$observed
+
+# Display expected frequencies
+chi_result$expected
+
+# Display test results
+chi_result
+
+# Chi-square test with Monte Carlo simulated p-value
+chi_simulated <- chisq.test(
+  mjob_fjob_table,
+  simulate.p.value = TRUE,
+  B = 10000
+)
+
+# Display simulated test result
+chi_simulated
+```
+A Pearson chi-square test of independence was conducted to determine whether mothers' and fathers' occupations were statistically associated.
+
+The hypotheses were formulated as follows:
+
+Null hypothesis ((H_0)): Mother's occupation and father's occupation are independent.
+
+Alternative hypothesis ((H_1)): Mother's occupation and father's occupation are associated.
+
+The initial Pearson chi-square test produced a test statistic of 134.38 with 16 degrees of freedom and a p-value smaller than (2.2 * 10^{-16}).
+
+However, examination of the expected frequencies revealed that 7 out of 25 cells, or 28%, had expected frequencies below 5. Since this exceeds the commonly used 20% guideline, a Monte Carlo simulated p-value was obtained using 10,000 replicates to provide a more appropriate assessment of statistical significance.
+
+The simulated test produced a Pearson chi-square statistic of 134.38 and a p-value of 0.00009999. Since this value is considerably smaller than the 0.05 significance level, the null hypothesis of independence was rejected.
+
+Therefore, there is statistically significant evidence of an association between mothers' and fathers' occupations in the dataset. This indicates that the distribution of one parent's occupational categories differs across the occupational categories of the other parent. However, the result establishes association rather than causation.
+
+#### 5. Calculate and interpret the total inertia.
+
+```{r}
+# Calculate total inertia
+total_inertia <- as.numeric(chi_result$statistic) /
+  sum(mjob_fjob_table)
+
+# Display result
+total_inertia
+```
+The total inertia of 0.2070602 represents the overall departure of the observed occupational combinations from the distribution expected under independence. This is consistent with the statistically significant chi-square test, indicating an association between the two categorical variables.
+
+#### 6. Generate a two-dimensional symmetric correspondence plot and explain the relationships represented by the positions of the row and column categories.
+
+```{r}
+# Perform Correspondence Analysis
+ca_fit <- ca::ca(mjob_fjob_table)
+
+# Display summary, including eigenvalues and inertia
+summary(ca_fit)
+```
+```{r}
+# Generate two-dimensional symmetric correspondence plot
+plot(
+  ca_fit,
+  map = "symmetric",
+  dim = c(1, 2),
+  main = "Symmetric Correspondence Analysis: Mjob and Fjob"
+)
+```
+A two-dimensional symmetric correspondence plot was generated to visualize the relationships between the categories of mothers' and fathers' occupations. In the plot, maternal occupation categories are represented by red triangles, while paternal occupation categories are represented by blue circles.
+
+The first dimension explains 55.6% of the total inertia, while the second explains 21.2%. Together, the first two dimensions account for 76.8% of the total inertia, indicating that the two-dimensional representation captures a substantial portion of the association between the occupational categories.
+
+The symmetric correspondence plot reveals several notable patterns. The teacher categories for both parents are positioned in the upper-right region of the plot and relatively close to one another. This suggests a relationship between the teacher occupational categories. Similarly, the health categories appear in the lower-right region, also relatively close to one another, indicating another distinctive occupational pattern.
+
+The other categories are positioned relatively close to the origin, reflecting their substantial marginal masses and their less distinctive positions in the two-dimensional representation. The services categories are located near the horizontal axis on the right side of the origin, while the at_home categories appear slightly to the left of the origin and close to the horizontal axis.
+
+The positions of the teacher and health categories, which are farther from the origin, indicate that these categories contribute more strongly to the patterns represented by the dimensions. In contrast, the categories positioned near the origin exhibit less distinctive profiles relative to the overall distribution.
+
+It is important to note that the positions in a symmetric correspondence plot provide a visual representation of the relationships between categories rather than exact measures of association. Their interpretation should therefore be considered alongside the contingency table, profiles, chi-square test, and inertia results.
+
+The Correspondence Analysis demonstrates a statistically significant association between mothers' and fathers' occupations. The contingency table and row and column profiles revealed concentrations in several occupational combinations, particularly among the other, health, and teacher categories. The chi-square test with a simulated p-value confirmed that the two variables are not statistically independent.
+
+The total inertia of 0.2070602 quantified the overall association, while the first two dimensions of the correspondence analysis accounted for 76.8% of this inertia. The symmetric correspondence plot further highlighted distinctive patterns involving the teacher and health categories, whereas the other categories were positioned closer to the origin.
+
+Overall, Correspondence Analysis provided a useful visual and numerical description of the relationship between the occupational backgrounds of students' parents, identifying patterns that would be less apparent from examining the original frequency table alone.
+
+## VIII. Integrated Discussion, Report Quality, and Reproducibility
+
+8.1 Integrated Discussion of Classification, Clustering, MDS, and Correspondence Analysis
+
+This study applied several multivariate statistical methods to the UCI Student Performance dataset, consisting of 649 students from Portuguese schools. The analyses examined academic performance through supervised classification and explored the underlying characteristics and relationships among students through unsupervised learning and dimensionality reduction techniques.
+
+For supervised classification, student performance was categorized into two groups: Fail, consisting of 100 students (15.41%), and Pass, consisting of 549 students (84.59%). To investigate whether student characteristics could distinguish these two groups, Linear Discriminant Analysis (LDA), Quadratic Discriminant Analysis (QDA), logistic regression, and Classification and Regression Trees (CART) were employed. Previous academic grades were excluded from the primary classification models to avoid allowing G1, G2, and G3 to dominate the prediction of the performance category.
+
+Among the classification methods, LDA obtained the highest test accuracy of 86.08%, followed by QDA at 85.57%, logistic regression at 83.51%, and CART at 84.54%. However, accuracy alone did not provide a sufficient basis for comparing the models because of the considerable imbalance between the Pass and Fail groups.
+
+LDA achieved a sensitivity of 46.67% and a specificity of 93.29%, while QDA obtained a sensitivity of 16.67% and a specificity of 98.17%. Logistic regression obtained a sensitivity of 30.00% and a specificity of 93.29%. The selected pruned CART model predicted every observation as Pass, resulting in zero sensitivity for identifying students who failed.
+
+These findings indicate that although the classification models were generally effective at identifying students who passed, they were considerably less successful at detecting students who failed. LDA provided the best balance among the evaluated classification models, but its performance remained limited in identifying the minority class. Furthermore, the high overall accuracies were close to the no-information accuracy of approximately 84.54%, demonstrating the importance of considering class-specific performance measures.
+
+The clustering analysis provided a different perspective by examining similarities among students without using their performance classifications as grouping targets. K-means clustering was performed using 13 standardized quantitative and ordinal variables. Based on the elbow method, a three-cluster solution was selected provisionally, producing clusters containing 242, 268, and 139 students.
+
+Model-based clustering using Gaussian Mixture Models selected an EEV covariance structure with six components. The resulting clusters contained 140, 400, 28, 23, 30, and 28 observations. The difference between the selected number of clusters and their respective sizes suggests that the two approaches identified different structures within the dataset.
+
+The Adjusted Rand Index (ARI) between the three-cluster K-means solution and the six-component Gaussian Mixture Model solution was 0.1776, indicating weak agreement between the two clustering approaches. This suggests that the discovered groupings were sensitive to the assumptions and methods used to identify clusters. Consequently, the clustering results should be interpreted as alternative representations of student similarities rather than definitive or universally established student categories.
+
+Multidimensional Scaling (MDS) further examined student similarities by representing their pairwise dissimilarities in a lower-dimensional space. Using the same 13 standardized quantitative and ordinal variables, both classical metric MDS and nonmetric MDS were performed.
+
+The two-dimensional classical metric MDS solution obtained a stress value of 51.40%, while the nonmetric MDS solution obtained 25.72%. Both methods demonstrated lower stress when the number of dimensions was increased to three, with metric MDS decreasing to 41.44% and nonmetric MDS decreasing to 19.10%.
+
+These results indicate that nonmetric MDS provided a better-fitting representation according to the calculated stress values, although both methods experienced considerable information loss when reducing the original dissimilarities into two dimensions. The ordination plots also showed substantial overlap between students classified as Pass and Fail. This suggests that the selected background and behavioral characteristics did not produce clearly separated performance groups in the two-dimensional representations.
+
+Finally, Correspondence Analysis examined the relationship between the occupations of students' mothers and fathers using the categorical variables Mjob and Fjob. The Pearson chi-square test with a Monte Carlo simulated p-value of 0.00009999 provided statistically significant evidence of an association between the two variables. The calculated total inertia was 0.2070602, representing the overall departure from independence.
+
+The first two dimensions of the correspondence analysis explained 76.8% of the total inertia, providing a reasonably informative two-dimensional representation. The symmetric correspondence plot showed distinctive patterns involving the teacher and health occupational categories, with the corresponding categories for mothers and fathers appearing relatively close to one another. In contrast, the other categories were positioned closer to the origin, consistent with their relatively large marginal masses.
+
+Unlike clustering and MDS, which examined similarities among individual students, Correspondence Analysis focused on relationships between categories of two categorical variables. Its results revealed that the occupational backgrounds of students' parents were statistically associated, providing an additional perspective on the relationships present in the dataset.
+
+Taken together, the four analytical approaches revealed different aspects of the student dataset. Classification examined the ability of selected characteristics to distinguish academic performance groups, clustering identified groups based on similarities among student characteristics, MDS visualized the overall dissimilarity structure, and Correspondence Analysis examined associations between categorical variables. Although these methods provided complementary findings, they also demonstrated that identifying patterns and associations does not necessarily translate into accurate prediction of academic outcomes.
+
+8.2 Differences Between Supervised Classification and Unsupervised Groupings
+
+An important distinction in this study is the difference between supervised classification and unsupervised learning.
+
+Supervised classification used the predefined Pass and Fail categories as the target variable. The models were trained to identify relationships between student characteristics and the known academic performance classifications. Their objective was therefore predictive: to determine whether a student would belong to the Pass or Fail category based on the available predictors.
+
+In contrast, unsupervised methods such as K-means clustering, Gaussian Mixture Models, and MDS did not use the Pass and Fail classifications to construct their groupings or configurations. Instead, they examined similarities and dissimilarities among students based on their selected characteristics. The resulting clusters and visual patterns were determined by the structure of the predictors rather than by the predefined academic performance categories.
+
+This distinction helps explain why the unsupervised results did not necessarily correspond to the classification results. The three-cluster K-means solution and six-component Gaussian Mixture Model identified different groupings, with an ARI of only 0.1776. Similarly, the MDS plots showed substantial overlap between Pass and Fail observations rather than distinct performance-based separation.
+
+Therefore, the clusters identified by unsupervised learning should not automatically be interpreted as groups of academically successful or unsuccessful students. Students with different academic outcomes may possess similar demographic, family, and behavioral characteristics, while students with the same academic outcome may exhibit considerable differences in those characteristics.
+
+The supervised and unsupervised methods consequently address different analytical questions. Classification evaluates whether known academic outcomes can be predicted, whereas clustering and MDS explore the underlying structure of student characteristics without requiring predefined outcome categories. Their results are complementary because they reveal both the predictive limitations of the selected characteristics and the patterns of similarity that exist independently of academic performance classifications.
+
+8.3 Major Findings, Limitations, and Possible Applications
+
+Major Findings
+
+Several major findings emerged from the analyses.
+
+First, the classification results demonstrated that predicting academic performance using the selected background and behavioral characteristics was challenging, particularly for students belonging to the Fail category. Although LDA achieved the highest test accuracy at 86.08%, its sensitivity of 46.67% indicated that it identified fewer than half of the students who actually failed. The other classification methods exhibited even lower sensitivity, with the selected CART model failing to identify any Fail observations.
+
+Second, the clustering results revealed that students could be grouped according to similarities in their characteristics, although the resulting groupings differed depending on the clustering approach. The weak agreement between K-means and Gaussian Mixture Models suggests that the underlying student structure may not be represented by a single unambiguous clustering solution.
+
+Third, MDS demonstrated that the original multidimensional dissimilarities could be represented visually in two dimensions, but with considerable distortion. Nonmetric MDS achieved lower stress than classical metric MDS, while both methods improved when additional dimensions were considered. The substantial overlap between Pass and Fail observations further suggested that the selected characteristics did not clearly distinguish students according to their academic outcomes.
+
+Finally, Correspondence Analysis identified a statistically significant association between mothers' and fathers' occupations. The two-dimensional symmetric correspondence plot explained 76.8% of the total inertia and highlighted distinctive patterns involving the teacher and health occupational categories.
+
+Overall, the findings demonstrate that student characteristics contain meaningful patterns and associations, but these patterns alone do not provide a sufficiently reliable basis for distinguishing students according to their academic performance.
+
+Limitations of the Analysis
+
+Despite the findings obtained, several limitations should be considered when interpreting the results.
+
+First, the dataset exhibited considerable class imbalance, with 84.59% of students classified as Pass and only 15.41% classified as Fail. This imbalance affected the classification models, as they generally performed better in identifying the majority class. Consequently, accuracy alone was not an adequate measure of model performance.
+
+Second, the classification analysis involved categorical and ordinal predictors, which may not fully satisfy the distributional assumptions of certain statistical methods. The multivariate normality diagnostics for LDA and QDA indicated violations of multivariate normality in both performance groups. This limitation should be considered when interpreting their results.
+
+Third, the clustering and MDS analyses treated the selected ordinal variables as approximately equally spaced numerical measurements. Although standardization helped address differences in scale, this treatment may not fully represent the underlying measurement properties of ordinal variables. Furthermore, the weak agreement between clustering methods indicates that the resulting groupings were dependent on the selected algorithms and their assumptions.
+
+Fourth, the two-dimensional MDS configurations exhibited relatively high stress values, particularly for classical metric MDS. This indicates that the reduced configurations did not fully preserve the original dissimilarity structure. Therefore, interpretations based solely on the two-dimensional plots should be made cautiously.
+
+Fifth, the Correspondence Analysis involved several categories with relatively small expected frequencies. This required the use of a Monte Carlo simulated p-value instead of relying exclusively on the usual chi-square approximation. Additionally, the symmetric correspondence plot represented 76.8% of the total inertia, meaning that some information about the association remained outside the first two dimensions.
+
+Finally, the dataset represents students from Portuguese schools and may not necessarily reflect the characteristics of students in other educational settings. The exclusion of previous academic grades from the primary classification models also limited the predictive information available, although this decision was made to avoid allowing prior grades to dominate the classification of academic performance.
+
+Possible Applications
+
+The findings of this study may provide useful insights for educational institutions, particularly in understanding the relationships between student characteristics and academic performance.
+
+The classification results suggest that relying exclusively on the selected background and behavioral characteristics may not be sufficient for accurately identifying students who are at risk of failing. Educational institutions should therefore avoid using these models as standalone decision-making tools. Instead, they may serve as supplementary indicators alongside other academic information and direct assessments of student progress.
+
+The clustering results may also help educational institutions explore groups of students who share similar demographic, family, and behavioral characteristics. Such groupings could support the development of differentiated student support initiatives, provided that the identified clusters are validated and interpreted appropriately.
+
+Similarly, MDS may be useful for exploratory visualization of similarities among students, allowing researchers and educators to examine broad patterns in student characteristics. However, the relatively high stress values indicate that the resulting visualizations should not be used as definitive representations of student relationships.
+
+Finally, the Correspondence Analysis findings may provide additional context for understanding the occupational backgrounds of students' parents. The observed association between maternal and paternal occupations may be useful in further exploratory research involving family and socioeconomic characteristics. However, these findings should not be interpreted as evidence that parental occupations directly determine student performance.
+
+Overall, the results demonstrate the value of applying multiple multivariate methods to educational data. Each method provided a different perspective on the dataset, allowing the analysis to examine predictive performance, student groupings, multidimensional similarities, and categorical associations. Although the methods revealed meaningful patterns, their limitations emphasize the importance of cautious interpretation and the need for further investigation before applying the findings to educational decision-making.
